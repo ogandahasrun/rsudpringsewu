@@ -755,6 +755,14 @@ if ($row_instansi = mysqli_fetch_assoc($result_instansi)) {
             <span class="menu-title">Capaian Mutu Farmasi</span>
         </a>
 
+        <!-- 35. Kontrol Automatic Stop Order (ASO) Farmasi -->
+        <a href="automatic_stop_order_farmasi.php" class="menu-item" data-category="laporan" data-keywords="automatic stop order aso farmasi batas lama pemberian obat kontrol rawat inap ketorolac pethidin morfin konsultasi dpjp">
+            <div class="menu-icon-wrapper" style="background: rgba(79, 70, 229, 0.14);">
+                <i class="fas fa-hourglass-end" style="color: #4f46e5;"></i>
+            </div>
+            <span class="menu-title">Automatic Stop Order (ASO)</span>
+        </a>
+
         <!-- Empty State Container -->
         <div class="empty-state" id="emptyState">
             <i class="fas fa-search"></i>

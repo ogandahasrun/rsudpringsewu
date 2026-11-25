@@ -106,6 +106,117 @@ if (isset($_GET['action']) && $_GET['action'] === 'get_riwayat_antibiotik') {
     exit;
 }
 
+// AJAX endpoint: Ambil data PPRA yang sudah terkirim beserta isian konsultasi dan jawaban dokter
+if (isset($_GET['action']) && $_GET['action'] === 'get_data_terkirim_ppra') {
+    header('Content-Type: application/json');
+    header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
+
+    $filterStart   = trim($_GET['start'] ?? '');
+    $filterEnd     = trim($_GET['end'] ?? '');
+    $filterStatus  = trim($_GET['status'] ?? 'all');
+    $filterKeyword = trim($_GET['keyword'] ?? '');
+
+    $where = ["kp.no_permintaan LIKE 'PPRA%'"];
+    $params = [];
+    $types = "";
+
+    if ($filterStart !== '' && $filterEnd !== '') {
+        $where[] = "DATE(kp.tanggal) BETWEEN ? AND ?";
+        $params[] = $filterStart;
+        $params[] = $filterEnd;
+        $types .= "ss";
+    }
+
+    if ($filterStatus === 'sudah') {
+        $where[] = "j.no_permintaan IS NOT NULL";
+    } elseif ($filterStatus === 'belum') {
+        $where[] = "j.no_permintaan IS NULL";
+    }
+
+    if ($filterKeyword !== '') {
+        $kwLike = '%' . $filterKeyword . '%';
+        $where[] = "(kp.no_permintaan LIKE ? OR kp.no_rawat LIKE ? OR r.no_rkm_medis LIKE ? OR p.nm_pasien LIKE ? OR d.nm_dokter LIKE ? OR pt.nama LIKE ?)";
+        for ($i = 0; $i < 6; $i++) {
+            $params[] = $kwLike;
+            $types .= "s";
+        }
+    }
+
+    $whereClause = implode(" AND ", $where);
+
+    $sqlPpra = "SELECT 
+                    kp.no_permintaan,
+                    kp.no_rawat,
+                    kp.tanggal AS tgl_konsultasi,
+                    kp.nip,
+                    COALESCE(pt.nama, kp.nip) AS nama_petugas,
+                    kp.kd_dokter_dikonsuli,
+                    COALESCE(d.nm_dokter, kp.kd_dokter_dikonsuli) AS nm_dokter,
+                    r.no_rkm_medis,
+                    p.nm_pasien,
+                    b.nm_bangsal,
+                    kp.situation,
+                    kp.background,
+                    kp.assessment,
+                    kp.recomendation,
+                    j.tanggal AS tgl_jawaban,
+                    j.respon,
+                    j.instruksi,
+                    j.rencana,
+                    CASE WHEN j.no_permintaan IS NOT NULL THEN 'SUDAH' ELSE 'BELUM' END AS status_jawaban
+                FROM konsultasi_perawat kp
+                INNER JOIN reg_periksa r ON kp.no_rawat = r.no_rawat
+                INNER JOIN pasien p ON r.no_rkm_medis = p.no_rkm_medis
+                LEFT JOIN (
+                    SELECT ki.no_rawat, b.nm_bangsal
+                    FROM kamar_inap ki
+                    INNER JOIN kamar k ON ki.kd_kamar = k.kd_kamar
+                    INNER JOIN bangsal b ON k.kd_bangsal = b.kd_bangsal
+                    ORDER BY ki.tgl_masuk DESC, ki.jam_masuk DESC
+                ) b ON kp.no_rawat = b.no_rawat
+                LEFT JOIN petugas pt ON kp.nip = pt.nip
+                LEFT JOIN dokter d ON kp.kd_dokter_dikonsuli = d.kd_dokter
+                LEFT JOIN jawaban_konsultasi_perawat j ON kp.no_permintaan = j.no_permintaan
+                WHERE $whereClause
+                GROUP BY kp.no_permintaan
+                ORDER BY kp.tanggal DESC";
+
+    $stmtPpra = mysqli_prepare($koneksi, $sqlPpra);
+    if (!$stmtPpra) {
+        echo json_encode(['success' => false, 'message' => mysqli_error($koneksi)]);
+        exit;
+    }
+
+    if (!empty($params)) {
+        mysqli_stmt_bind_param($stmtPpra, $types, ...$params);
+    }
+
+    mysqli_stmt_execute($stmtPpra);
+    $resPpra = mysqli_stmt_get_result($stmtPpra);
+
+    $items = [];
+    $countSudah = 0;
+    $countBelum = 0;
+    while ($row = mysqli_fetch_assoc($resPpra)) {
+        if ($row['status_jawaban'] === 'SUDAH') {
+            $countSudah++;
+        } else {
+            $countBelum++;
+        }
+        $items[] = $row;
+    }
+
+    echo json_encode([
+        'success'      => true,
+        'total'        => count($items),
+        'sudah_dijawab'=> $countSudah,
+        'belum_dijawab'=> $countBelum,
+        'data'         => $items,
+        'items'        => $items
+    ]);
+    exit;
+}
+
 // AJAX endpoint: Simpan data konsultasi_perawat
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['action'] === 'simpan_konsultasi') {
     header('Content-Type: application/json');
@@ -779,6 +890,226 @@ if ($resDokter) {
             border-top: 2px solid #99f6e4;
         }
 
+        /* Modal PPRA Terkirim & Jawaban Dokter */
+        .btn-teal-ppra {
+            background: linear-gradient(135deg, #0d9488, #14b8a6);
+            color: #fff;
+            box-shadow: 0 2px 8px rgba(13, 148, 136, 0.28);
+        }
+        .btn-teal-ppra:hover {
+            transform: translateY(-1px);
+            box-shadow: 0 4px 12px rgba(13, 148, 136, 0.38);
+        }
+        .modal-card-ppra {
+            max-width: 1350px;
+            width: 96%;
+            max-height: 92vh;
+            display: flex;
+            flex-direction: column;
+        }
+        .modal-header-ppra {
+            background: linear-gradient(135deg, #065f46 0%, #0d9488 50%, #14b8a6 100%);
+            color: #fff;
+            padding: 14px 20px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+        .ppra-filter-toolbar {
+            background: #f8fafc;
+            border-bottom: 1px solid var(--border);
+            padding: 12px 18px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 12px;
+        }
+        .ppra-filter-inputs {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            flex-wrap: wrap;
+        }
+        .filter-field-inline {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            font-size: 0.8rem;
+            font-weight: 600;
+            color: var(--text-muted);
+        }
+        .filter-field-inline input,
+        .filter-field-inline select {
+            padding: 6px 10px;
+            border: 1.5px solid var(--border);
+            border-radius: 6px;
+            font-size: 0.82rem;
+            background: #fff;
+            color: var(--text);
+        }
+        .filter-field-inline input:focus,
+        .filter-field-inline select:focus {
+            outline: none;
+            border-color: var(--primary-light);
+            box-shadow: 0 0 0 2px rgba(20, 184, 166, 0.15);
+        }
+        .ppra-search-box input {
+            min-width: 260px;
+        }
+        .ppra-filter-btns {
+            display: flex;
+            gap: 6px;
+        }
+        .ppra-stats-bar {
+            background: #fff;
+            padding: 9px 18px;
+            border-bottom: 1px solid var(--border);
+            display: flex;
+            gap: 10px;
+            flex-wrap: wrap;
+        }
+        .ppra-stat-pill {
+            padding: 4px 12px;
+            border-radius: 999px;
+            font-size: 0.78rem;
+            font-weight: 600;
+        }
+        .ppra-stat-pill.teal { background: #ccfbf1; color: #0f766e; }
+        .ppra-stat-pill.green { background: #dcfce7; color: #15803d; }
+        .ppra-stat-pill.amber { background: #fef3c7; color: #b45309; }
+        .modal-ppra-body {
+            flex: 1;
+            overflow-y: auto;
+            padding: 16px 20px;
+        }
+        .ppra-table-wrap {
+            overflow-x: auto;
+            border: 1px solid var(--border);
+            border-radius: 8px;
+        }
+        table.ppra-table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 0.825rem;
+        }
+        table.ppra-table thead th {
+            background: #0f766e;
+            color: #fff;
+            padding: 10px 12px;
+            font-weight: 600;
+            font-size: 0.75rem;
+            text-transform: uppercase;
+            letter-spacing: 0.03em;
+            position: sticky;
+            top: 0;
+            z-index: 2;
+            border: none;
+            white-space: nowrap;
+        }
+        table.ppra-table tbody tr {
+            border-bottom: 1px solid var(--border);
+            transition: background 0.15s;
+        }
+        table.ppra-table tbody tr:nth-child(even) { background: #f8fafc; }
+        table.ppra-table tbody tr:hover { background: #f0fdfa; }
+        table.ppra-table td {
+            padding: 10px 12px;
+            vertical-align: top;
+            color: var(--text);
+            border: none;
+        }
+        .sbar-cell {
+            display: flex;
+            flex-direction: column;
+            gap: 5px;
+            font-size: 0.79rem;
+            line-height: 1.4;
+        }
+        .sbar-row {
+            display: flex;
+            gap: 6px;
+            align-items: flex-start;
+        }
+        .sbar-tag {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            width: 17px;
+            height: 17px;
+            border-radius: 4px;
+            font-size: 0.68rem;
+            font-weight: 800;
+            color: #fff;
+            flex-shrink: 0;
+            margin-top: 1px;
+        }
+        .sbar-s { background: #0284c7; }
+        .sbar-b { background: #6366f1; }
+        .sbar-a { background: #d97706; }
+        .sbar-r { background: #16a34a; }
+        .sbar-text { flex: 1; word-break: break-word; }
+        .jawaban-cell.sudah-dijawab {
+            background: #f0fdf4;
+            border: 1px solid #bbf7d0;
+            border-left: 3px solid #16a34a;
+            border-radius: 6px;
+            padding: 8px 10px;
+            font-size: 0.79rem;
+            line-height: 1.45;
+        }
+        .jawaban-cell.belum-dijawab {
+            background: #fffbeb;
+            border: 1px dashed #fde68a;
+            border-radius: 6px;
+            padding: 8px 10px;
+            color: #92400e;
+            font-style: italic;
+            font-size: 0.78rem;
+        }
+        .jawaban-meta {
+            font-size: 0.71rem;
+            color: #15803d;
+            font-weight: 600;
+            margin-bottom: 4px;
+            padding-bottom: 4px;
+            border-bottom: 1px dashed #bbf7d0;
+        }
+        .jawaban-item { margin-bottom: 3px; }
+        .jawaban-lbl {
+            font-weight: 700;
+            color: #166534;
+            font-size: 0.74rem;
+            display: inline-block;
+            min-width: 62px;
+        }
+        .badge-status-sudah {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            background: #dcfce7;
+            color: #15803d;
+            border: 1px solid #bbf7d0;
+            padding: 3px 8px;
+            border-radius: 999px;
+            font-size: 0.73rem;
+            font-weight: 700;
+            white-space: nowrap;
+        }
+        .badge-status-belum {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            background: #fef3c7;
+            color: #b45309;
+            border: 1px solid #fde68a;
+            padding: 3px 8px;
+            border-radius: 999px;
+            font-size: 0.73rem;
+            font-weight: 700;
+            white-space: nowrap;
+        }
+
         @media (max-width: 768px) {
             .form-row { grid-template-columns: 1fr; }
             .page-header h1 { font-size: 1.35rem; }
@@ -822,6 +1153,9 @@ if ($resDokter) {
             </form>
 
             <div class="toolbar-actions">
+                <button type="button" id="btn-lihat-ppra" class="btn btn-teal-ppra" onclick="openModalPpraList()">
+                    <i class="fas fa-clipboard-check"></i> Data Terkirim PPRA &amp; Jawaban (<?php echo $totalTerkirim; ?>)
+                </button>
                 <a href="laporan_ppra_penggunaan_antibiotik.php?start=<?php echo urlencode($start); ?>&end=<?php echo urlencode($end); ?>" class="btn btn-blue">
                     <i class="fas fa-chart-bar"></i> Rekapitulasi &amp; Grafik PPRA
                 </a>
@@ -840,8 +1174,8 @@ if ($resDokter) {
             <span class="stat-label">Total No. Rawat</span>
             <span class="stat-value"><?php echo $totalRows; ?></span>
         </div>
-        <div class="stat-card green">
-            <span class="stat-label">Sudah Terkirim PPRA</span>
+        <div class="stat-card green" style="cursor:pointer;" onclick="openModalPpraList()" title="Klik untuk melihat tabel data konsultasi PPRA &amp; jawaban dokter">
+            <span class="stat-label">Sudah Terkirim PPRA <i class="fas fa-arrow-up-right-from-square" style="float:right; opacity:0.8;"></i></span>
             <span class="stat-value"><?php echo $totalTerkirim; ?></span>
         </div>
         <div class="stat-card amber">
@@ -1031,6 +1365,99 @@ if ($resDokter) {
             </div>
             <div class="modal-footer">
                 <button type="button" class="btn btn-secondary" id="tutup-riwayat-btn">Tutup</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal Popup Data Terkirim PPRA & Jawaban Dokter -->
+    <div id="modal-ppra-list" class="modal-overlay" aria-hidden="true" style="display:none;">
+        <div class="modal-card modal-card-ppra">
+            <div class="modal-header modal-header-ppra">
+                <div>
+                    <h3 style="margin:0; font-size:1.1rem; display:flex; align-items:center; gap:8px;">
+                        <i class="fa-solid fa-clipboard-check"></i> Data Terkirim PPRA &amp; Jawaban Dokter
+                    </h3>
+                    <div style="font-size:0.75rem; opacity:0.9; margin-top:3px;">
+                        Daftar konsultasi farmasi/perawat terkait PPRA dan respon/instruksi dari dokter dikonsuli
+                    </div>
+                </div>
+                <button type="button" class="modal-close" id="close-modal-ppra-btn" title="Tutup">&times;</button>
+            </div>
+
+            <!-- Toolbar Filter di dalam Modal -->
+            <div class="ppra-filter-toolbar">
+                <div class="ppra-filter-inputs">
+                    <div class="filter-field-inline">
+                        <label for="ppra-filter-start"><i class="fa-regular fa-calendar"></i> Dari:</label>
+                        <input type="date" id="ppra-filter-start" value="">
+                    </div>
+                    <div class="filter-field-inline">
+                        <label for="ppra-filter-end">Sampai:</label>
+                        <input type="date" id="ppra-filter-end" value="">
+                    </div>
+                    <div class="filter-field-inline">
+                        <label for="ppra-filter-status"><i class="fa-solid fa-filter"></i> Status:</label>
+                        <select id="ppra-filter-status">
+                            <option value="">Semua Status</option>
+                            <option value="SUDAH">Sudah Dijawab</option>
+                            <option value="BELUM">Belum Dijawab (Menunggu)</option>
+                        </select>
+                    </div>
+                    <div class="filter-field-inline ppra-search-box">
+                        <label for="ppra-filter-keyword"><i class="fa-solid fa-magnifying-glass"></i></label>
+                        <input type="text" id="ppra-filter-keyword" placeholder="Cari No. Rawat / Pasien / Dokter / Permintaan...">
+                    </div>
+                </div>
+                <div class="ppra-filter-btns">
+                    <button type="button" class="btn btn-primary btn-sm" id="ppra-apply-filter-btn" title="Terapkan Filter">
+                        <i class="fa-solid fa-filter"></i> Filter
+                    </button>
+                    <button type="button" class="btn btn-secondary btn-sm" id="ppra-reset-filter-btn" title="Reset Filter">
+                        <i class="fa-solid fa-rotate-left"></i> Reset
+                    </button>
+                    <button type="button" class="btn btn-secondary btn-sm" id="ppra-copy-btn" title="Salin Data ke Clipboard">
+                        <i class="fa-regular fa-copy"></i> Salin Data
+                    </button>
+                    <button type="button" class="btn btn-secondary btn-sm" id="ppra-print-btn" title="Cetak Tabel">
+                        <i class="fa-solid fa-print"></i> Cetak
+                    </button>
+                </div>
+            </div>
+
+            <!-- Stats Bar -->
+            <div class="ppra-stats-bar">
+                <span class="ppra-stat-pill teal" id="ppra-stat-total"><i class="fa-solid fa-list-check"></i> Total: 0</span>
+                <span class="ppra-stat-pill green" id="ppra-stat-sudah"><i class="fa-solid fa-circle-check"></i> Sudah Dijawab: 0</span>
+                <span class="ppra-stat-pill amber" id="ppra-stat-belum"><i class="fa-solid fa-clock"></i> Menunggu Jawaban: 0</span>
+            </div>
+
+            <!-- Body Table -->
+            <div class="modal-body modal-ppra-body">
+                <div class="ppra-table-wrap">
+                    <table class="ppra-table" id="ppra-main-table">
+                        <thead>
+                            <tr>
+                                <th style="width: 40px; text-align: center;">No</th>
+                                <th style="width: 140px;">No. Permintaan &amp; Tgl</th>
+                                <th style="width: 180px;">Pasien &amp; Ruangan</th>
+                                <th style="width: 170px;">Dokter &amp; Pengirim</th>
+                                <th style="min-width: 300px;">Isian Konsultasi (SBAR)</th>
+                                <th style="min-width: 290px;">Jawaban &amp; Instruksi Dokter</th>
+                            </tr>
+                        </thead>
+                        <tbody id="ppra-table-tbody">
+                            <tr>
+                                <td colspan="6" style="text-align:center; padding:30px; color:var(--text-muted);">
+                                    <i class="fa-solid fa-spinner fa-spin"></i> Memuat data konsultasi PPRA...
+                                </td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" id="tutup-modal-ppra-btn">Tutup</button>
             </div>
         </div>
     </div>
@@ -1353,6 +1780,284 @@ if ($resDokter) {
         riwayatModal.addEventListener('click', function(e) {
             if (e.target === riwayatModal) {
                 closeRiwayatModal();
+            }
+        });
+
+        // ==========================================
+        // MODAL DATA TERKIRIM PPRA & JAWABAN DOKTER
+        // ==========================================
+        const modalPpraList = document.getElementById('modal-ppra-list');
+        const closeModalPpraBtn = document.getElementById('close-modal-ppra-btn');
+        const tutupModalPpraBtn = document.getElementById('tutup-modal-ppra-btn');
+        const ppraTableTbody = document.getElementById('ppra-table-tbody');
+        const ppraFilterStart = document.getElementById('ppra-filter-start');
+        const ppraFilterEnd = document.getElementById('ppra-filter-end');
+        const ppraFilterStatus = document.getElementById('ppra-filter-status');
+        const ppraFilterKeyword = document.getElementById('ppra-filter-keyword');
+        const ppraApplyFilterBtn = document.getElementById('ppra-apply-filter-btn');
+        const ppraResetFilterBtn = document.getElementById('ppra-reset-filter-btn');
+        const ppraCopyBtn = document.getElementById('ppra-copy-btn');
+        const ppraPrintBtn = document.getElementById('ppra-print-btn');
+        const ppraStatTotal = document.getElementById('ppra-stat-total');
+        const ppraStatSudah = document.getElementById('ppra-stat-sudah');
+        const ppraStatBelum = document.getElementById('ppra-stat-belum');
+
+        let rawPpraData = [];
+
+        function openModalPpraList() {
+            if (!modalPpraList) return;
+            modalPpraList.style.display = 'flex';
+            modalPpraList.setAttribute('aria-hidden', 'false');
+            loadDataPpraList();
+        }
+
+        function closeModalPpraList() {
+            if (!modalPpraList) return;
+            modalPpraList.style.display = 'none';
+            modalPpraList.setAttribute('aria-hidden', 'true');
+        }
+
+        function loadDataPpraList() {
+            if (!ppraTableTbody) return;
+            ppraTableTbody.innerHTML = '<tr><td colspan="6" style="text-align:center; padding:35px; color:var(--text-muted);">' +
+                '<i class="fa-solid fa-spinner fa-spin" style="font-size:1.5rem; color:var(--primary); margin-bottom:8px; display:block;"></i>' +
+                'Memuat data konsultasi PPRA...</td></tr>';
+
+            const start = ppraFilterStart ? ppraFilterStart.value : '';
+            const end = ppraFilterEnd ? ppraFilterEnd.value : '';
+            const status = ppraFilterStatus ? ppraFilterStatus.value : '';
+            const keyword = ppraFilterKeyword ? ppraFilterKeyword.value : '';
+
+            const params = new URLSearchParams();
+            params.append('action', 'get_data_terkirim_ppra');
+            if (start) params.append('start', start);
+            if (end) params.append('end', end);
+            if (status) params.append('status', status);
+            if (keyword) params.append('keyword', keyword);
+
+            fetch('monitor_antibiotik.php?' + params.toString())
+                .then(function(res) {
+                    if (!res.ok) throw new Error('HTTP ' + res.status);
+                    return res.json();
+                })
+                .then(function(data) {
+                    if (!data.success) {
+                        throw new Error(data.message || 'Gagal memuat data');
+                    }
+                    rawPpraData = data.items || data.data || [];
+                    renderPpraTable(rawPpraData);
+                })
+                .catch(function(err) {
+                    console.error('Error memuat data PPRA:', err);
+                    ppraTableTbody.innerHTML = '<tr><td colspan="6" style="text-align:center; padding:30px; color:#dc3545;">' +
+                        '<i class="fa-solid fa-triangle-exclamation" style="font-size:1.4rem; margin-bottom:6px; display:block;"></i>' +
+                        'Terjadi kesalahan saat memuat data: ' + escapeHtml(err.message) + '</td></tr>';
+                });
+        }
+
+        function renderPpraTable(items) {
+            let total = items.length;
+            let sudah = 0;
+            let belum = 0;
+
+            if (total === 0) {
+                ppraTableTbody.innerHTML = '<tr><td colspan="6" style="text-align:center; padding:40px; color:var(--text-muted);">' +
+                    '<i class="fa-regular fa-folder-open" style="font-size:2rem; opacity:0.4; margin-bottom:8px; display:block;"></i>' +
+                    'Tidak ditemukan data konsultasi PPRA yang sesuai filter.</td></tr>';
+                if (ppraStatTotal) ppraStatTotal.innerHTML = '<i class="fa-solid fa-list-check"></i> Total: 0';
+                if (ppraStatSudah) ppraStatSudah.innerHTML = '<i class="fa-solid fa-circle-check"></i> Sudah Dijawab: 0';
+                if (ppraStatBelum) ppraStatBelum.innerHTML = '<i class="fa-solid fa-clock"></i> Menunggu Jawaban: 0';
+                return;
+            }
+
+            let html = '';
+            items.forEach(function(item, idx) {
+                const isSudah = (item.status_jawaban === 'SUDAH');
+                if (isSudah) sudah++; else belum++;
+
+                let jawabanHtml = '';
+                if (isSudah) {
+                    jawabanHtml = '<div class="jawaban-cell sudah-dijawab">' +
+                        '<div class="jawaban-meta">' +
+                            '<span class="badge-status-sudah"><i class="fa-solid fa-circle-check"></i> SUDAH DIJAWAB</span> &bull; ' +
+                            '<span>' + escapeHtml(item.tgl_jawaban || '-') + '</span>' +
+                        '</div>' +
+                        (item.respon ? '<div class="jawaban-item"><span class="jawaban-lbl">Respon:</span> ' + escapeHtml(item.respon) + '</div>' : '') +
+                        (item.instruksi ? '<div class="jawaban-item"><span class="jawaban-lbl">Instruksi:</span> ' + escapeHtml(item.instruksi) + '</div>' : '') +
+                        (item.rencana ? '<div class="jawaban-item"><span class="jawaban-lbl">Rencana:</span> ' + escapeHtml(item.rencana) + '</div>' : '') +
+                    '</div>';
+                } else {
+                    jawabanHtml = '<div class="jawaban-cell belum-dijawab">' +
+                        '<span class="badge-status-belum"><i class="fa-regular fa-clock"></i> MENUNGGU JAWABAN</span>' +
+                        '<div style="margin-top:4px;">Belum ada jawaban / instruksi dari dokter dikonsuli.</div>' +
+                    '</div>';
+                }
+
+                html += '<tr>' +
+                    '<td style="text-align:center; font-weight:600; color:var(--text-muted);">' + (idx + 1) + '</td>' +
+                    '<td>' +
+                        '<div style="font-weight:700; color:var(--primary-dark); font-family:monospace; font-size:0.83rem;">' + escapeHtml(item.no_permintaan) + '</div>' +
+                        '<div style="font-size:0.75rem; color:var(--text-muted); margin-top:3px;"><i class="fa-regular fa-calendar"></i> ' + escapeHtml(item.tgl_konsultasi || '-') + '</div>' +
+                    '</td>' +
+                    '<td>' +
+                        '<div style="font-weight:700; color:var(--text);">' + escapeHtml(item.nm_pasien || '-') + '</div>' +
+                        '<div style="font-size:0.75rem; color:var(--text-muted); margin-top:2px;">' +
+                            '<span>No. Rawat: <b>' + escapeHtml(item.no_rawat || '-') + '</b></span>' +
+                            (item.no_rkm_medis ? ' &bull; <span>RM: ' + escapeHtml(item.no_rkm_medis) + '</span>' : '') +
+                        '</div>' +
+                        (item.nm_bangsal ? '<div style="margin-top:3px;"><span style="background:#e0e7ff; color:#3730a3; padding:1px 6px; border-radius:4px; font-size:0.71rem; font-weight:600;"><i class="fa-solid fa-bed"></i> ' + escapeHtml(item.nm_bangsal) + '</span></div>' : '') +
+                    '</td>' +
+                    '<td>' +
+                        '<div style="font-size:0.74rem; color:var(--text-muted);">Dokter Dikonsuli:</div>' +
+                        '<div style="font-weight:600; color:var(--text); font-size:0.81rem;">' + escapeHtml(item.nm_dokter || '-') + '</div>' +
+                        '<div style="font-size:0.72rem; color:var(--text-muted); margin-top:4px;">Pengirim: ' + escapeHtml(item.nama_petugas || item.nip || '-') + '</div>' +
+                    '</td>' +
+                    '<td>' +
+                        '<div class="sbar-cell">' +
+                            '<div class="sbar-row"><span class="sbar-tag sbar-s" title="Situation">S</span><div class="sbar-text"><b>S:</b> ' + escapeHtml(item.situation || '-') + '</div></div>' +
+                            '<div class="sbar-row"><span class="sbar-tag sbar-b" title="Background">B</span><div class="sbar-text"><b>B:</b> ' + escapeHtml(item.background || '-') + '</div></div>' +
+                            '<div class="sbar-row"><span class="sbar-tag sbar-a" title="Assessment">A</span><div class="sbar-text"><b>A:</b> ' + escapeHtml(item.assessment || '-') + '</div></div>' +
+                            '<div class="sbar-row"><span class="sbar-tag sbar-r" title="Recommendation">R</span><div class="sbar-text"><b>R:</b> ' + escapeHtml(item.recomendation || '-') + '</div></div>' +
+                        '</div>' +
+                    '</td>' +
+                    '<td>' + jawabanHtml + '</td>' +
+                '</tr>';
+            });
+
+            ppraTableTbody.innerHTML = html;
+            if (ppraStatTotal) ppraStatTotal.innerHTML = '<i class="fa-solid fa-list-check"></i> Total: ' + total;
+            if (ppraStatSudah) ppraStatSudah.innerHTML = '<i class="fa-solid fa-circle-check"></i> Sudah Dijawab: ' + sudah;
+            if (ppraStatBelum) ppraStatBelum.innerHTML = '<i class="fa-solid fa-clock"></i> Menunggu: ' + belum;
+        }
+
+        function copyPpraData() {
+            if (!rawPpraData || rawPpraData.length === 0) {
+                alert('Tidak ada data PPRA untuk disalin.');
+                return;
+            }
+            let tsv = ['No\tNo Permintaan\tTgl Konsultasi\tNo Rawat\tNo RM\tPasien\tRuangan\tDokter Dikonsuli\tPengirim\tSituation\tBackground\tAssessment\tRecommendation\tStatus Jawaban\tTgl Jawaban\tRespon Dokter\tInstruksi Dokter\tRencana Dokter'];
+            rawPpraData.forEach(function(row, idx) {
+                const clean = function(v) { return (v || '').replace(/[\r\n\t]+/g, ' ').trim(); };
+                tsv.push([
+                    idx + 1,
+                    clean(row.no_permintaan),
+                    clean(row.tgl_konsultasi),
+                    clean(row.no_rawat),
+                    clean(row.no_rkm_medis),
+                    clean(row.nm_pasien),
+                    clean(row.nm_bangsal),
+                    clean(row.nm_dokter),
+                    clean(row.nama_petugas),
+                    clean(row.situation),
+                    clean(row.background),
+                    clean(row.assessment),
+                    clean(row.recomendation),
+                    clean(row.status_jawaban),
+                    clean(row.tgl_jawaban),
+                    clean(row.respon),
+                    clean(row.instruksi),
+                    clean(row.rencana)
+                ].join('\t'));
+            });
+
+            copyTextToClipboard(tsv.join('\n'))
+                .then(function() {
+                    alert('Data PPRA (' + rawPpraData.length + ' baris) berhasil disalin ke clipboard!');
+                })
+                .catch(function(err) {
+                    console.error('Gagal menyalin data:', err);
+                    alert('Gagal menyalin data ke clipboard.');
+                });
+        }
+
+        function printPpraData() {
+            if (!rawPpraData || rawPpraData.length === 0) {
+                alert('Tidak ada data untuk dicetak.');
+                return;
+            }
+            const printWindow = window.open('', '_blank');
+            if (!printWindow) {
+                alert('Popup diblokir! Izinkan popup untuk mencetak laporan.');
+                return;
+            }
+
+            let rowsHtml = '';
+            rawPpraData.forEach(function(r, idx) {
+                rowsHtml += '<tr>' +
+                    '<td style="text-align:center;">' + (idx + 1) + '</td>' +
+                    '<td><b>' + escapeHtml(r.no_permintaan) + '</b><br><small>' + escapeHtml(r.tgl_konsultasi) + '</small></td>' +
+                    '<td><b>' + escapeHtml(r.nm_pasien) + '</b><br><small>RM: ' + escapeHtml(r.no_rkm_medis || '-') + ' | Rawat: ' + escapeHtml(r.no_rawat) + '<br>Ruang: ' + escapeHtml(r.nm_bangsal || '-') + '</small></td>' +
+                    '<td><b>' + escapeHtml(r.nm_dokter || '-') + '</b><br><small>Oleh: ' + escapeHtml(r.nama_petugas || '-') + '</small></td>' +
+                    '<td>' +
+                        '<b>S:</b> ' + escapeHtml(r.situation || '-') + '<br>' +
+                        '<b>B:</b> ' + escapeHtml(r.background || '-') + '<br>' +
+                        '<b>A:</b> ' + escapeHtml(r.assessment || '-') + '<br>' +
+                        '<b>R:</b> ' + escapeHtml(r.recomendation || '-') +
+                    '</td>' +
+                    '<td>' +
+                        (r.status_jawaban === 'SUDAH'
+                            ? '<span style="color:green; font-weight:bold;">SUDAH DIJAWAB (' + escapeHtml(r.tgl_jawaban || '-') + ')</span><br>' +
+                              (r.respon ? '<b>Respon:</b> ' + escapeHtml(r.respon) + '<br>' : '') +
+                              (r.instruksi ? '<b>Instruksi:</b> ' + escapeHtml(r.instruksi) + '<br>' : '') +
+                              (r.rencana ? '<b>Rencana:</b> ' + escapeHtml(r.rencana) : '')
+                            : '<span style="color:#d97706; font-style:italic;">MENUNGGU JAWABAN DOKTER</span>') +
+                    '</td>' +
+                '</tr>';
+            });
+
+            printWindow.document.write('<!DOCTYPE html><html><head><title>Data Konsultasi PPRA & Jawaban Dokter</title>' +
+                '<style>' +
+                'body { font-family: Arial, sans-serif; font-size: 11px; padding: 15px; color: #111; }' +
+                'h2 { margin: 0 0 4px 0; font-size: 16px; }' +
+                'p.sub { margin: 0 0 12px 0; color: #555; font-size: 11px; }' +
+                'table { width: 100%; border-collapse: collapse; margin-top: 10px; }' +
+                'th, td { border: 1px solid #999; padding: 6px 8px; vertical-align: top; }' +
+                'th { background: #eee; font-size: 10.5px; text-transform: uppercase; }' +
+                '@media print { @page { size: landscape; margin: 10mm; } }' +
+                '</style></head><body>' +
+                '<h2>RSUD PRINGSEWU - REKAP KONSULTASI PPRA & JAWABAN DOKTER</h2>' +
+                '<p class="sub">Dicetak pada: ' + new Date().toLocaleString('id-ID') + ' | Total: ' + rawPpraData.length + ' konsultasi</p>' +
+                '<table>' +
+                '<thead><tr><th>No</th><th>No Permintaan & Tgl</th><th>Pasien & Bangsal</th><th>Dokter & Pengirim</th><th>Isian SBAR</th><th>Jawaban / Respon Dokter</th></tr></thead>' +
+                '<tbody>' + rowsHtml + '</tbody>' +
+                '</table>' +
+                '</body></html>');
+            printWindow.document.close();
+            printWindow.focus();
+            setTimeout(function() { printWindow.print(); }, 400);
+        }
+
+        if (closeModalPpraBtn) closeModalPpraBtn.addEventListener('click', closeModalPpraList);
+        if (tutupModalPpraBtn) tutupModalPpraBtn.addEventListener('click', closeModalPpraList);
+        if (modalPpraList) {
+            modalPpraList.addEventListener('click', function(e) {
+                if (e.target === modalPpraList) closeModalPpraList();
+            });
+        }
+        if (ppraApplyFilterBtn) ppraApplyFilterBtn.addEventListener('click', loadDataPpraList);
+        if (ppraResetFilterBtn) {
+            ppraResetFilterBtn.addEventListener('click', function() {
+                if (ppraFilterStart) ppraFilterStart.value = '';
+                if (ppraFilterEnd) ppraFilterEnd.value = '';
+                if (ppraFilterStatus) ppraFilterStatus.value = '';
+                if (ppraFilterKeyword) ppraFilterKeyword.value = '';
+                loadDataPpraList();
+            });
+        }
+        if (ppraFilterKeyword) {
+            ppraFilterKeyword.addEventListener('keyup', function(e) {
+                if (e.key === 'Enter') loadDataPpraList();
+            });
+        }
+        if (ppraCopyBtn) ppraCopyBtn.addEventListener('click', copyPpraData);
+        if (ppraPrintBtn) ppraPrintBtn.addEventListener('click', printPpraData);
+
+        // Escape key to close modal
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'Escape') {
+                if (modalPpraList && modalPpraList.style.display === 'flex') {
+                    closeModalPpraList();
+                }
             }
         });
     </script>

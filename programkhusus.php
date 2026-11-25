@@ -480,6 +480,14 @@ if ($row_instansi = mysqli_fetch_assoc($result_instansi)) {
             <span class="menu-title">Monitor Antibiotik</span>
         </a>
 
+        <!-- 4. Automatic Stop Order (ASO) Farmasi -->
+        <a href="automatic_stop_order_farmasi.php" class="menu-item" data-category="stok" data-keywords="automatic stop order aso farmasi batas lama obat ketorolac pethidin morfin">
+            <div class="menu-icon-wrapper" style="background: rgba(79, 70, 229, 0.1);">
+                <i class="fas fa-hourglass-end" style="color: #4f46e5;"></i>
+            </div>
+            <span class="menu-title">Automatic Stop Order (ASO)</span>
+        </a>
+
         <!-- Empty State Container -->
         <div class="empty-state" id="emptyState">
             <i class="fas fa-search"></i>
