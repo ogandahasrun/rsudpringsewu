@@ -64,6 +64,7 @@ $search = isset($_GET['search']) ? $_GET['search'] : '';
 $show_all = isset($_GET['show_all']) ? $_GET['show_all'] : '';
 $filter_bangsal = isset($_GET['filter_bangsal']) ? $_GET['filter_bangsal'] : '';
 $filter_lokasi = isset($_GET['filter_lokasi']) ? $_GET['filter_lokasi'] : '';
+$tampilkan = isset($_GET['tampilkan']) ? $_GET['tampilkan'] : '';
 
 // Edit form parameters
 $edit_mode = false;
@@ -97,7 +98,8 @@ $url_params = http_build_query([
     'search' => $search,
     'show_all' => $show_all,
     'filter_bangsal' => $filter_bangsal,
-    'filter_lokasi' => $filter_lokasi
+    'filter_lokasi' => $filter_lokasi,
+    'tampilkan' => $tampilkan
 ]);
 ?>
 
@@ -315,7 +317,7 @@ $url_params = http_build_query([
                 </div>
                 
                 <div class="filter-actions">
-                    <button type="submit" class="btn btn-primary">🔍 Tampilkan Data</button>
+                    <button type="submit" name="tampilkan" value="1" class="btn btn-primary">🔍 Tampilkan Data</button>
                     <a href="lokasibarangmedis.php" class="btn btn-secondary">🔄 Reset Filter</a>
                 </div>
             </form>
@@ -323,7 +325,7 @@ $url_params = http_build_query([
             <?php
             // ...existing code...
             
-            if (!empty($search) || !empty($show_all) || !empty($filter_bangsal) || !empty($filter_lokasi)) {
+            if (!empty($tampilkan) || !empty($search) || !empty($show_all) || !empty($filter_bangsal) || !empty($filter_lokasi)) {
                 // Build query data barang dengan lokasi medis dan stok
                 if (!empty($filter_bangsal)) {
                     $bangsal_escaped = mysqli_real_escape_string($koneksi, $filter_bangsal);
@@ -451,8 +453,8 @@ $url_params = http_build_query([
                 }
             } else {
                 echo '<div class="no-data">
-                        <h3>🔍 Gunakan Filter untuk Menampilkan Data</h3>
-                        <p>Silakan pilih opsi tampilan atau masukkan kata kunci pencarian untuk menampilkan tabel barang medis.</p>
+                        <h3>🔍 Data Belum Ditampilkan</h3>
+                        <p>Silakan gunakan filter pencarian atau klik tombol <strong>"🔍 Tampilkan Data"</strong> untuk menampilkan tabel barang medis.</p>
                         <br>
                         <div style="text-align: left; max-width: 600px; margin: 0 auto;">
                             <h4>📋 Struktur Tabel Barang medis:</h4>
