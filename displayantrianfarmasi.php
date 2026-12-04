@@ -202,6 +202,10 @@ if ($org_result && mysqli_num_rows($org_result) > 0) {
         .btn-test-suara:hover {
             background: rgba(255, 255, 255, 0.25);
         }
+        .btn-auto-scroll-off {
+            background: rgba(239, 68, 68, 0.35);
+            border-color: rgba(252, 165, 165, 0.6);
+        }
 
         .time-display {
             font-size: 16px;
@@ -285,6 +289,18 @@ if ($org_result && mysqli_num_rows($org_result) > 0) {
         .panel-table-container {
             flex: 1;
             overflow-y: auto;
+            scrollbar-width: thin;
+            scrollbar-color: rgba(100, 116, 139, 0.45) transparent;
+        }
+        .panel-table-container::-webkit-scrollbar {
+            width: 8px;
+        }
+        .panel-table-container::-webkit-scrollbar-track {
+            background: transparent;
+        }
+        .panel-table-container::-webkit-scrollbar-thumb {
+            background: rgba(100, 116, 139, 0.45);
+            border-radius: 4px;
         }
 
         table.queue-table {
@@ -483,6 +499,7 @@ if ($org_result && mysqli_num_rows($org_result) > 0) {
             </div>
         </div>
         <div class="header-right">
+            <button class="btn-test-suara" id="btn-auto-scroll" onclick="toggleAutoScroll()">📜 Auto Scroll: ON</button>
             <button class="btn-test-suara" onclick="testSuara()">🔊 Test Suara</button>
             <div class="time-display" id="current-time"></div>
         </div>
@@ -569,6 +586,148 @@ if ($org_result && mysqli_num_rows($org_result) > 0) {
 
     <script>
         let hideCallingTimeout = null;
+        let lastHtmlLeft = '';
+        let lastHtmlRight = '';
+
+        // =========================================================
+        // AUTO SCROLL HALUS UNTUK KOLOM KIRI & KANAN
+        // =========================================================
+        let autoScrollEnabled = true;
+        const SCROLL_SPEED_PX_PER_SEC = 32; // Kecepatan gulir turun (nyaman dibaca pasien)
+        const SCROLL_RESET_SPEED_PX_PER_SEC = 450; // Kecepatan kembali ke atas
+        const PAUSE_TOP_MS = 3000;    // Jeda di paling atas (3 detik)
+        const PAUSE_BOTTOM_MS = 3000; // Jeda di paling bawah (3 detik)
+
+        function createAutoScroller(elementId) {
+            const el = document.getElementById(elementId);
+            const state = {
+                el: el,
+                pos: 0,
+                phase: 'pause-top', // 'pause-top' | 'down' | 'pause-bottom' | 'up'
+                pauseElapsed: 0,
+                isHovered: false,
+                manualPauseUntil: 0
+            };
+
+            if (el) {
+                el.addEventListener('mouseenter', function() {
+                    state.isHovered = true;
+                });
+                el.addEventListener('mouseleave', function() {
+                    state.isHovered = false;
+                    state.pos = el.scrollTop;
+                });
+                el.addEventListener('wheel', function() {
+                    state.pos = el.scrollTop;
+                    state.manualPauseUntil = performance.now() + 4000;
+                }, { passive: true });
+                el.addEventListener('touchstart', function() {
+                    state.pos = el.scrollTop;
+                    state.manualPauseUntil = performance.now() + 4000;
+                }, { passive: true });
+            }
+
+            return state;
+        }
+
+        const scrollers = [
+            createAutoScroller('scroll-left'),
+            createAutoScroller('scroll-right')
+        ];
+
+        function clampScroller(scroller) {
+            if (!scroller || !scroller.el) return;
+            const maxScroll = Math.max(0, scroller.el.scrollHeight - scroller.el.clientHeight);
+            if (maxScroll <= 2) {
+                scroller.pos = 0;
+                scroller.el.scrollTop = 0;
+                scroller.phase = 'pause-top';
+                scroller.pauseElapsed = 0;
+            } else {
+                scroller.pos = Math.min(scroller.pos, maxScroll);
+                scroller.el.scrollTop = scroller.pos;
+            }
+        }
+
+        let lastFrameTime = null;
+        function animateAutoScroll(timestamp) {
+            if (lastFrameTime === null) {
+                lastFrameTime = timestamp;
+            }
+            const dtMs = Math.min(timestamp - lastFrameTime, 100);
+            const dtSec = dtMs / 1000;
+            lastFrameTime = timestamp;
+
+            const callingVisible = document.getElementById('calling-state').style.display === 'flex';
+
+            if (autoScrollEnabled && !callingVisible) {
+                scrollers.forEach(function(s) {
+                    if (!s.el || s.isHovered || timestamp < s.manualPauseUntil) return;
+
+                    const maxScroll = s.el.scrollHeight - s.el.clientHeight;
+                    if (maxScroll <= 2) {
+                        if (s.pos !== 0) {
+                            s.pos = 0;
+                            s.el.scrollTop = 0;
+                        }
+                        s.phase = 'pause-top';
+                        s.pauseElapsed = 0;
+                        return;
+                    }
+
+                    if (s.phase === 'pause-top') {
+                        s.pauseElapsed += dtMs;
+                        if (s.pauseElapsed >= PAUSE_TOP_MS) {
+                            s.pauseElapsed = 0;
+                            s.phase = 'down';
+                        }
+                    } else if (s.phase === 'down') {
+                        s.pos += SCROLL_SPEED_PX_PER_SEC * dtSec;
+                        if (s.pos >= maxScroll) {
+                            s.pos = maxScroll;
+                            s.el.scrollTop = maxScroll;
+                            s.phase = 'pause-bottom';
+                            s.pauseElapsed = 0;
+                        } else {
+                            s.el.scrollTop = s.pos;
+                        }
+                    } else if (s.phase === 'pause-bottom') {
+                        s.pauseElapsed += dtMs;
+                        if (s.pauseElapsed >= PAUSE_BOTTOM_MS) {
+                            s.pauseElapsed = 0;
+                            s.phase = 'up';
+                        }
+                    } else if (s.phase === 'up') {
+                        s.pos -= SCROLL_RESET_SPEED_PX_PER_SEC * dtSec;
+                        if (s.pos <= 0) {
+                            s.pos = 0;
+                            s.el.scrollTop = 0;
+                            s.phase = 'pause-top';
+                            s.pauseElapsed = 0;
+                        } else {
+                            s.el.scrollTop = s.pos;
+                        }
+                    }
+                });
+            }
+
+            requestAnimationFrame(animateAutoScroll);
+        }
+
+        function toggleAutoScroll() {
+            autoScrollEnabled = !autoScrollEnabled;
+            const btn = document.getElementById('btn-auto-scroll');
+            if (autoScrollEnabled) {
+                btn.textContent = '📜 Auto Scroll: ON';
+                btn.classList.remove('btn-auto-scroll-off');
+                scrollers.forEach(function(s) {
+                    if (s.el) s.pos = s.el.scrollTop;
+                });
+            } else {
+                btn.textContent = '⏸️ Auto Scroll: OFF';
+                btn.classList.add('btn-auto-scroll-off');
+            }
+        }
 
         // Update jam real-time
         function updateTime() {
@@ -613,11 +772,10 @@ if ($org_result && mysqli_num_rows($org_result) > 0) {
                     document.getElementById('count-sudah').textContent = sudah.length + ' Pasien';
 
                     // Render tabel kiri (Belum Dipanggil)
+                    let htmlLeft = '';
                     if (belum.length === 0) {
-                        document.getElementById('tbody-belum').innerHTML =
-                            '<tr><td colspan="4" class="empty-queue">Tidak ada antrian yang menunggu panggilan.</td></tr>';
+                        htmlLeft = '<tr><td colspan="4" class="empty-queue">Tidak ada antrian yang menunggu panggilan.</td></tr>';
                     } else {
-                        let htmlLeft = '';
                         belum.forEach(function(item) {
                             htmlLeft += '<tr>' +
                                 '<td class="td-nama">' + escapeHtml(item.nm_pasien) + '</td>' +
@@ -627,15 +785,18 @@ if ($org_result && mysqli_num_rows($org_result) > 0) {
                                 '<td style="text-align:center;"><span class="badge-jam">' + escapeHtml(item.jam_peresepan) + '</span></td>' +
                                 '</tr>';
                         });
+                    }
+                    if (htmlLeft !== lastHtmlLeft) {
+                        lastHtmlLeft = htmlLeft;
                         document.getElementById('tbody-belum').innerHTML = htmlLeft;
+                        clampScroller(scrollers[0]);
                     }
 
                     // Render tabel kanan (Sudah Dipanggil Belum Hadir)
+                    let htmlRight = '';
                     if (sudah.length === 0) {
-                        document.getElementById('tbody-sudah').innerHTML =
-                            '<tr><td colspan="4" class="empty-queue">Belum ada pasien tertunda panggilan.</td></tr>';
+                        htmlRight = '<tr><td colspan="4" class="empty-queue">Belum ada pasien tertunda panggilan.</td></tr>';
                     } else {
-                        let htmlRight = '';
                         sudah.forEach(function(item) {
                             htmlRight += '<tr>' +
                                 '<td class="td-nama">' + escapeHtml(item.nm_pasien) + '</td>' +
@@ -645,7 +806,11 @@ if ($org_result && mysqli_num_rows($org_result) > 0) {
                                 '<td style="text-align:center;"><span class="badge-panggil">Dipanggil ' + item.jumlah_panggil + 'x (' + escapeHtml(item.terakhir_panggil) + ')</span></td>' +
                                 '</tr>';
                         });
+                    }
+                    if (htmlRight !== lastHtmlRight) {
+                        lastHtmlRight = htmlRight;
                         document.getElementById('tbody-sudah').innerHTML = htmlRight;
+                        clampScroller(scrollers[1]);
                     }
                 }
             });
@@ -818,6 +983,8 @@ if ($org_result && mysqli_num_rows($org_result) > 0) {
 
         setInterval(checkPanggilan, 500);
         checkPanggilan();
+
+        requestAnimationFrame(animateAutoScroll);
     </script>
 </body>
 </html>
