@@ -572,6 +572,78 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SPJ Halaman 2c</title>
+    <link rel="stylesheet" href="style.css">
+    <link rel="stylesheet" href="spj-complete.css">
+</head>
+<body>
+    <div class="container">
+        <!-- Halaman Berita Acara Kesepakatan Harga -->
+        <div class="page-break">
+            <!-- Panggil file header.php -->
+            <?php include 'header.php'; ?>
+
+            <h4 class="center-text">BERITA ACARA KESEPAKATAN HARGA</h4>
+            <h4 class="center-nomorsurat">Nomor Surat : <?php echo isset($pemesanan['no_order']) ? $pemesanan['no_order'] : ''; ?>/BAKH/<?php echo isset($pemesanan['kode_suplier']) ? $pemesanan['kode_suplier'] : ''; ?>/LL.04/<?php echo !empty($bulan_romawi) ? $bulan_romawi : '&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;'; ?>/<?php echo !empty($tahun) ? $tahun : '.....'; ?></h4>
+
+            <table class="no-border-table">        
+                <tr><td>Pada hari ini &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
+                    tanggal &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; 
+                    bulan <?php echo (isset($bulan) && isset($bulan_indonesia[$bulan])) ? $bulan_indonesia[$bulan] : '&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;'; ?>
+                    tahun <?php echo !empty($tahun_terbilang) ? ucwords(trim($tahun_terbilang)) : '........................'; ?> (&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;/&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;/<?php echo !empty($tahun) ? $tahun : '.....'; ?>),</td></tr>
+            </table>            
+
+            <table class="no-border-table">
+                <tr><td>Pejabat Pengadaan Rumah Sakit Umum Daerah (RSUD) Pringsewu telah melaksanakan kesepakatan dengan 
+                    <?php echo isset($datasuplier['nama_suplier']) ? $datasuplier['nama_suplier'] : ''; ?> 
+                    untuk paket pekerjaan Belanja Bahan Alat Habis Pakai (BAHP) Rumah Sakit dengan hasil sebagai berikut :</td></tr>
+            </table>
+
+            <!-- Tabel Detail Barang -->
+            <table>
+                <thead>
+                    <tr>
+                        <th>Nomor</th>
+                        <th>Nama Barang</th>
+                        <th>Volume</th>
+                        <th>Satuan</th>
+                        <th>Harga Satuan</th>
+                        <th>Total Harga</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <?php include 'table_body.php'; ?>
+                </tbody>
+            </table>
+
+            <?php
+            // Menampilkan terbilang dari total akhir
+            if (isset($total_akhir)) {
+                $terbilang_total = terbilang($total_akhir);
+                echo "<p>Terbilang: <strong><em>" . ucfirst($terbilang_total) . " rupiah</em></strong></p>";
+            }
+            ?>
+
+            <table class="no-border-table" style="text-align: center;">
+                <tr><td></td><td>Menerima dan menyetujui</td><td></td><td></td></tr>
+                <tr><td></td><td>Penyedia barang</td><td></td><td>Pejabat Pengadaan Barang dan Jasa</td></tr>
+                <tr><td><br></td><td></td><td></td><td></td></tr>
+                <tr><td><br></td><td></td><td></td><td></td></tr>
+                <tr><td></td><td><strong><u><?php echo isset($datasuplier['direktur']) ? $datasuplier['direktur'] : ''; ?></u></strong></td><td></td><td><strong><u>WISNETTY, S.Si., Apt., M. Kes</u></strong></td></tr>
+                <tr><td></td><td><?php echo isset($datasuplier['jabatan']) ? $datasuplier['jabatan'] : ''; ?></td><td></td><td>NIP. 19701020 200002 2002</td></tr>
+            </table>
+        </div>
+    </div>
+</body>
+</html>
+
+<!------------------------------ BATAS HALAMAN 2c  ------------------------------->
+
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>SPJ Halaman 3</title>
     <link rel="stylesheet" href="style.css">
     <link rel="stylesheet" href="spj-complete.css">
