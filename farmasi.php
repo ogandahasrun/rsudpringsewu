@@ -452,7 +452,7 @@ if ($row_instansi = mysqli_fetch_assoc($result_instansi)) {
             <p><?php echo htmlspecialchars($nama_instansi); ?></p>
         </div>
         <div class="header-badge" id="menuCountBadge">
-            <i class="fas fa-th-large"></i> <span id="visibleCount">36</span> Menu
+            <i class="fas fa-th-large"></i> <span id="visibleCount">37</span> Menu
         </div>
     </div>
 
@@ -471,7 +471,7 @@ if ($row_instansi = mysqli_fetch_assoc($result_instansi)) {
         </div>
 
         <div class="category-pills" id="categoryPills">
-            <button class="category-pill active" data-category="all">Semua (36)</button>
+            <button class="category-pill active" data-category="all">Semua (37)</button>
             <button class="category-pill" data-category="stok">📦 Stok & Gudang</button>
             <button class="category-pill" data-category="pelayanan">💊 Pelayanan & Resep</button>
             <button class="category-pill" data-category="pengadaan">📋 Pengadaan & Faktur</button>
@@ -769,6 +769,14 @@ if ($row_instansi = mysqli_fetch_assoc($result_instansi)) {
                 <i class="fas fa-shield-alt" style="color: #dc2626;"></i>
             </div>
             <span class="menu-title">SPM Unit Farmasi (IKP)</span>
+        </a>
+
+        <!-- 37. Laporan Barang Kosong Medis -->
+        <a href="barang_kosong_medis.php" class="menu-item" data-category="laporan" data-keywords="barang kosong medis obat habis kekosongan stok laporan bulanan tahunan farmasi">
+            <div class="menu-icon-wrapper" style="background: rgba(185, 28, 28, 0.12);">
+                <i class="fas fa-box-open" style="color: #b91c1c;"></i>
+            </div>
+            <span class="menu-title">Barang Kosong Medis</span>
         </a>
 
         <!-- Empty State Container -->
