@@ -452,7 +452,7 @@ if ($row_instansi = mysqli_fetch_assoc($result_instansi)) {
             <p><?php echo htmlspecialchars($nama_instansi); ?></p>
         </div>
         <div class="header-badge" id="menuCountBadge">
-            <i class="fas fa-th-large"></i> <span id="visibleCount">31</span> Menu
+            <i class="fas fa-th-large"></i> <span id="visibleCount">36</span> Menu
         </div>
     </div>
 
@@ -471,7 +471,7 @@ if ($row_instansi = mysqli_fetch_assoc($result_instansi)) {
         </div>
 
         <div class="category-pills" id="categoryPills">
-            <button class="category-pill active" data-category="all">Semua (31)</button>
+            <button class="category-pill active" data-category="all">Semua (36)</button>
             <button class="category-pill" data-category="stok">📦 Stok & Gudang</button>
             <button class="category-pill" data-category="pelayanan">💊 Pelayanan & Resep</button>
             <button class="category-pill" data-category="pengadaan">📋 Pengadaan & Faktur</button>
@@ -761,6 +761,14 @@ if ($row_instansi = mysqli_fetch_assoc($result_instansi)) {
                 <i class="fas fa-hourglass-end" style="color: #4f46e5;"></i>
             </div>
             <span class="menu-title">Automatic Stop Order (ASO)</span>
+        </a>
+
+        <!-- 36. SPM Unit Farmasi (Laporan Insiden Keselamatan Pasien) -->
+        <a href="spm_unit_farmasi.php" class="menu-item" data-category="laporan" data-keywords="spm unit farmasi insiden keselamatan pasien ikp knc ktc ktd sentinel dampak mutu laporan bulanan tahunan">
+            <div class="menu-icon-wrapper" style="background: rgba(220, 38, 38, 0.12);">
+                <i class="fas fa-shield-alt" style="color: #dc2626;"></i>
+            </div>
+            <span class="menu-title">SPM Unit Farmasi (IKP)</span>
         </a>
 
         <!-- Empty State Container -->
