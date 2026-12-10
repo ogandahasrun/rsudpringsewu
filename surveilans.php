@@ -143,6 +143,10 @@ if ($row_instansi = mysqli_fetch_assoc($result_instansi)) {
                 <i class="fas fa-users"></i>
                 <span>Kontrol DPJP Pasien Ranap</span>
             </a>
+            <a href="validasi_cppt_dpjp.php" title="Validasi CPPT/SOAPIE Ranap oleh DPJP">
+                <i class="fas fa-clipboard-check"></i>
+                <span>Validasi CPPT DPJP</span>
+            </a>
             <a href="hasillab.php" title="Hasil Lab">
                 <i class="fas fa-vial"></i>
                 <span>Hasil Lab</span>
