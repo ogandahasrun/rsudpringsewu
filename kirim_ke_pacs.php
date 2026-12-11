@@ -113,6 +113,7 @@ function buildOrderPayload($koneksi, $noorder, $kd_jenis_prw, $attending_id = ''
                 p.no_tlp,
                 d_ref.nm_dokter AS nm_dokter_perujuk,
                 ssmr.display AS english_display,
+                mmr.modality AS mapped_modality,
                 (
                     SELECT b.nm_bangsal
                     FROM kamar_inap ki
@@ -155,6 +156,7 @@ function buildOrderPayload($koneksi, $noorder, $kd_jenis_prw, $attending_id = ''
             LEFT JOIN poliklinik pol ON rp.kd_poli = pol.kd_poli
             LEFT JOIN dokter d_ref ON pr.dokter_perujuk = d_ref.kd_dokter
             LEFT JOIN satu_sehat_mapping_radiologi ssmr ON ppr.kd_jenis_prw = ssmr.kd_jenis_prw
+            LEFT JOIN mapping_modality_radiologi mmr ON ppr.kd_jenis_prw = mmr.kd_jenis_prw
             WHERE pr.noorder = ? AND ppr.kd_jenis_prw = ?
             LIMIT 1";
 
@@ -225,12 +227,17 @@ function buildOrderPayload($koneksi, $noorder, $kd_jenis_prw, $attending_id = ''
     }
     $relevant_clinical = implode(' - ', $clinical_parts);
 
-    // Procedure English name & Modality
+    // Procedure English name & Modality (prioritas: override dropdown -> mapping_modality_radiologi -> detectModality)
     $proc_name = trim((string)$row['nm_perawatan']);
     $proc_eng = !empty($row['english_display']) ? trim((string)$row['english_display']) : $proc_name;
-    $modality = (trim((string)$modality_override) !== '')
-        ? strtoupper(trim((string)$modality_override))
-        : detectModality($proc_name, $proc_eng);
+    $mapped_mod = strtoupper(trim((string)($row['mapped_modality'] ?? '')));
+    if (trim((string)$modality_override) !== '') {
+        $modality = strtoupper(trim((string)$modality_override));
+    } elseif ($mapped_mod !== '') {
+        $modality = $mapped_mod;
+    } else {
+        $modality = detectModality($proc_name, $proc_eng);
+    }
 
     return [
         'no_rawat'                 => cutStr($row['no_rawat'], 17),
@@ -567,6 +574,7 @@ $sql_list = "SELECT
                 p.no_tlp,
                 d_ref.nm_dokter AS nm_dokter_perujuk,
                 ssmr.display AS english_display,
+                mmr.modality AS mapped_modality,
                 (
                     SELECT b.nm_bangsal
                     FROM kamar_inap ki
@@ -588,7 +596,8 @@ $sql_list = "SELECT
                 ot.accessionnumber AS pacs_accession,
                 ot.status AS pacs_status,
                 ot.modality AS pacs_modality,
-                ot.approver AS pacs_approver
+                ot.approver AS pacs_approver,
+                mmr.modality AS mapped_modality
             FROM permintaan_radiologi pr
             INNER JOIN permintaan_pemeriksaan_radiologi ppr ON pr.noorder = ppr.noorder
             INNER JOIN jns_perawatan_radiologi jpr ON ppr.kd_jenis_prw = jpr.kd_jenis_prw
@@ -597,6 +606,7 @@ $sql_list = "SELECT
             LEFT JOIN poliklinik pol ON rp.kd_poli = pol.kd_poli
             LEFT JOIN dokter d_ref ON pr.dokter_perujuk = d_ref.kd_dokter
             LEFT JOIN satu_sehat_mapping_radiologi ssmr ON ppr.kd_jenis_prw = ssmr.kd_jenis_prw
+            LEFT JOIN mapping_modality_radiologi mmr ON ppr.kd_jenis_prw = mmr.kd_jenis_prw
             LEFT JOIN order_table ot ON ot.no_rawat = pr.no_rawat AND ot.`procedure` = ppr.kd_jenis_prw
             WHERE " . implode(' AND ', $where) . "
             ORDER BY pr.tgl_permintaan DESC, pr.jam_permintaan DESC, pr.noorder DESC
@@ -661,7 +671,14 @@ if ($stmt_ot) {
     mysqli_stmt_close($stmt_ot);
 }
 
-$modality_options = ['CR', 'DX', 'CT', 'US', 'MR', 'PX', 'MG', 'RF', 'XA', 'OT'];
+$modality_options = ['DX', 'CR', 'CT', 'US', 'MR', 'PX', 'MG', 'RF', 'XA', 'OT'];
+if ($res_mod = @mysqli_query($koneksi, "SELECT DISTINCT UPPER(TRIM(modality)) AS m FROM mapping_modality_radiologi WHERE modality IS NOT NULL AND TRIM(modality) <> '' ORDER BY m ASC")) {
+    while ($rm = mysqli_fetch_assoc($res_mod)) {
+        if (!in_array($rm['m'], $modality_options, true)) {
+            $modality_options[] = $rm['m'];
+        }
+    }
+}
 ?>
 <!DOCTYPE html>
 <html lang="id">
@@ -1118,7 +1135,15 @@ $modality_options = ['CR', 'DX', 'CT', 'US', 'MR', 'PX', 'MG', 'RF', 'XA', 'OT']
                             $poli_upper = strtoupper(($r['kd_poli'] ?? '') . ' ' . ($r['nm_poli'] ?? ''));
                             $is_igd = (strpos($poli_upper, 'IGD') !== false || strpos($poli_upper, 'UGD') !== false);
                             $is_vip = (strpos(strtoupper((string)($r['kelas_inap'] ?? '')), 'VIP') !== false);
-                            $auto_mod = !empty($r['pacs_modality']) ? $r['pacs_modality'] : detectModality($r['nm_perawatan'], $r['english_display'] ?? '');
+                            $mapped_mod = strtoupper(trim((string)($r['mapped_modality'] ?? '')));
+                            $is_from_mapping = ($mapped_mod !== '');
+                            if (!empty($r['pacs_modality'])) {
+                                $auto_mod = strtoupper(trim((string)$r['pacs_modality']));
+                            } elseif ($is_from_mapping) {
+                                $auto_mod = $mapped_mod;
+                            } else {
+                                $auto_mod = detectModality($r['nm_perawatan'], $r['english_display'] ?? '');
+                            }
                             $row_key = htmlspecialchars($r['noorder'] . '|' . $r['kd_jenis_prw']);
                         ?>
                         <tr data-noorder="<?= htmlspecialchars($r['noorder']) ?>" data-kd="<?= htmlspecialchars($r['kd_jenis_prw']) ?>">
@@ -1174,9 +1199,12 @@ $modality_options = ['CR', 'DX', 'CT', 'US', 'MR', 'PX', 'MG', 'RF', 'XA', 'OT']
                                 <?php if (!$is_sent): ?>
                                     <select class="select-modality" data-row-mod>
                                         <?php foreach ($modality_options as $mo): ?>
-                                            <option value="<?= $mo ?>" <?= $auto_mod === $mo ? 'selected' : '' ?>><?= $mo ?></option>
+                                            <option value="<?= htmlspecialchars($mo) ?>" <?= $auto_mod === $mo ? 'selected' : '' ?>><?= htmlspecialchars($mo) ?></option>
                                         <?php endforeach; ?>
                                     </select>
+                                    <div style="font-size:10.5px; margin-top:3px; color:<?= $is_from_mapping ? '#059669' : '#d97706' ?>;">
+                                        <?= $is_from_mapping ? '✓ Mapping DB' : '⚠ Auto (belum dimap)' ?>
+                                    </div>
                                 <?php else: ?>
                                     <span class="badge badge-ap"><?= htmlspecialchars($auto_mod) ?></span>
                                 <?php endif; ?>
