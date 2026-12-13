@@ -452,7 +452,7 @@ if ($row_instansi = mysqli_fetch_assoc($result_instansi)) {
             <p><?php echo htmlspecialchars($nama_instansi); ?></p>
         </div>
         <div class="header-badge" id="menuCountBadge">
-            <i class="fas fa-th-large"></i> <span id="visibleCount">37</span> Menu
+            <i class="fas fa-th-large"></i> <span id="visibleCount">38</span> Menu
         </div>
     </div>
 
@@ -471,7 +471,7 @@ if ($row_instansi = mysqli_fetch_assoc($result_instansi)) {
         </div>
 
         <div class="category-pills" id="categoryPills">
-            <button class="category-pill active" data-category="all">Semua (37)</button>
+            <button class="category-pill active" data-category="all">Semua (38)</button>
             <button class="category-pill" data-category="stok">📦 Stok & Gudang</button>
             <button class="category-pill" data-category="pelayanan">💊 Pelayanan & Resep</button>
             <button class="category-pill" data-category="pengadaan">📋 Pengadaan & Faktur</button>
@@ -777,6 +777,14 @@ if ($row_instansi = mysqli_fetch_assoc($result_instansi)) {
                 <i class="fas fa-box-open" style="color: #b91c1c;"></i>
             </div>
             <span class="menu-title">Barang Kosong Medis</span>
+        </a>
+
+        <!-- 38. Mapping Obat Branded vs Generik -->
+        <a href="farmasi_branded_vs_generik.php" class="menu-item" data-category="pelayanan" data-keywords="branded vs generik mapping obat paten padanan generik databarang fornas farmasi">
+            <div class="menu-icon-wrapper" style="background: rgba(124, 58, 237, 0.12);">
+                <i class="fas fa-code-branch" style="color: #7c3aed;"></i>
+            </div>
+            <span class="menu-title">Branded vs Generik</span>
         </a>
 
         <!-- Empty State Container -->

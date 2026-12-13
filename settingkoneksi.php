@@ -46,9 +46,17 @@ $KODEIFAPOTEK = "0511A001"; // Kode PPK / Instalasi Farmasi RSUD Pringsewu
 //KONFIGURASI SATU SEHAT
 $URLAUTHSATUSEHAT = "https://api-satusehat.kemkes.go.id/oauth2/v1";
 $URLFHIRSATUSEHAT = "https://api-satusehat.kemkes.go.id/fhir-r4/v1";
-$ORGANIZATIONID = "zzz";
-$CLIENTID = "zzz";
-$CLIENTSECRET = "zzz";
+$URLRMESATUSEHAT = "https://api-satusehat.kemkes.go.id/ssrme/v2/ntl";   
+$URLAPPLINKSATUSEHAT = "https://applink-stg.dto.kemkes.go.id/ssm/tte";
+$IDORGBPJSSATUSEHAT = "-";
+$ORGANIZATIONID = "-";
+$CLIENTID = "-";
+$CLIENTSECRET = "-";
+$KELURAHANSATUSEHAT = "-";
+$KECAMATANSATUSEHAT = "-";
+$KABUPATENSATUSEHAT = "-";
+$PROPINSISATUSEHAT = "-";
+$KODEPOSSATUSEHAT = "-";
 
 // KONFIGURASI E-KLAIM
 $URLEKLAIM = '';
