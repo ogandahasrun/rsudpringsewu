@@ -63,6 +63,11 @@ function cutStr($str, $len) {
     return mb_substr(trim((string)$str), 0, $len, 'UTF-8');
 }
 
+function buildAccessionNumber($noorder, $kd_jenis_prw) {
+    $clean_order = preg_replace('/^PR/i', '', trim((string)$noorder));
+    return $clean_order . trim((string)$kd_jenis_prw);
+}
+
 function getDefaultRadiologist($koneksi) {
     $res = mysqli_query($koneksi, "SELECT s.kd_dokterrad AS kd_dokter, d.nm_dokter FROM set_pjlab s LEFT JOIN dokter d ON s.kd_dokterrad = d.kd_dokter LIMIT 1");
     if ($res && $row = mysqli_fetch_assoc($res)) {
@@ -191,13 +196,11 @@ function buildOrderPayload($koneksi, $noorder, $kd_jenis_prw, $attending_id = ''
         }
     }
 
-    // Accession number
+    // Accession number: noorder tanpa awalan "PR" + kd_jenis_prw (contoh: PR20261211022 + 24001 => 2026121102224001)
     if (trim((string)$accession_override) !== '') {
         $accession = trim((string)$accession_override);
     } else {
-        $accession = ((int)$row['jml_item_order'] > 1)
-            ? $row['noorder'] . '-' . (int)$row['urut_item_order']
-            : $row['noorder'];
+        $accession = buildAccessionNumber($row['noorder'], $row['kd_jenis_prw']);
     }
 
     // Patient class & organisasi pengirim
