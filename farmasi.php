@@ -452,7 +452,7 @@ if ($row_instansi = mysqli_fetch_assoc($result_instansi)) {
             <p><?php echo htmlspecialchars($nama_instansi); ?></p>
         </div>
         <div class="header-badge" id="menuCountBadge">
-            <i class="fas fa-th-large"></i> <span id="visibleCount">38</span> Menu
+            <i class="fas fa-th-large"></i> <span id="visibleCount">42</span> Menu
         </div>
     </div>
 
@@ -471,7 +471,7 @@ if ($row_instansi = mysqli_fetch_assoc($result_instansi)) {
         </div>
 
         <div class="category-pills" id="categoryPills">
-            <button class="category-pill active" data-category="all">Semua (38)</button>
+            <button class="category-pill active" data-category="all">Semua (42)</button>
             <button class="category-pill" data-category="stok">📦 Stok & Gudang</button>
             <button class="category-pill" data-category="pelayanan">💊 Pelayanan & Resep</button>
             <button class="category-pill" data-category="pengadaan">📋 Pengadaan & Faktur</button>
@@ -785,6 +785,38 @@ if ($row_instansi = mysqli_fetch_assoc($result_instansi)) {
                 <i class="fas fa-code-branch" style="color: #7c3aed;"></i>
             </div>
             <span class="menu-title">Branded vs Generik</span>
+        </a>
+
+        <!-- 39. Laporan PPRA - DDD / 100 Patient-Days -->
+        <a href="laporan_ppra_ddd.php" class="menu-item" data-category="laporan" data-keywords="ppra ddd defined daily dose antibiotik kuantitatif aware du90 patient days rawat inap who atc">
+            <div class="menu-icon-wrapper" style="background: rgba(13, 110, 253, 0.12);">
+                <i class="fas fa-chart-bar" style="color: #0d6efd;"></i>
+            </div>
+            <span class="menu-title">Laporan PPRA (DDD)</span>
+        </a>
+
+        <!-- 40. Mapping Obat ATC / DDD (PPRA) -->
+        <a href="mapping_ppra_ddd.php" class="menu-item" data-category="laporan" data-keywords="mapping obat atc ddd ppra antibiotik konversi gram who aware master">
+            <div class="menu-icon-wrapper" style="background: rgba(26, 59, 93, 0.12);">
+                <i class="fas fa-sliders-h" style="color: #1a3b5d;"></i>
+            </div>
+            <span class="menu-title">Mapping Obat ATC/DDD</span>
+        </a>
+
+        <!-- 41. Workspace Audit Gyssens (PPRA) -->
+        <a href="audit_ppra_gyssens.php" class="menu-item" data-category="laporan" data-keywords="audit gyssens ppra kualitatif antibiotik rasionalitas kategori 0 vi rekam medis">
+            <div class="menu-icon-wrapper" style="background: rgba(5, 150, 105, 0.12);">
+                <i class="fas fa-stethoscope" style="color: #059669;"></i>
+            </div>
+            <span class="menu-title">Audit Gyssens PPRA</span>
+        </a>
+
+        <!-- 42. Dashboard & Laporan Gyssens (PPRA) -->
+        <a href="laporan_ppra_gyssens.php" class="menu-item" data-category="laporan" data-keywords="laporan gyssens dashboard ppra kualitatif antibiotik rasionalitas ksm bangsal akreditasi">
+            <div class="menu-icon-wrapper" style="background: rgba(234, 88, 12, 0.12);">
+                <i class="fas fa-chart-pie" style="color: #ea580c;"></i>
+            </div>
+            <span class="menu-title">Laporan PPRA (Gyssens)</span>
         </a>
 
         <!-- Empty State Container -->
