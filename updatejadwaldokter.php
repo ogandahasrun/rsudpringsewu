@@ -16,8 +16,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['update_jadwal'])) {
     // Ambil data jadwal (bisa multiple)
     $jadwal_data = [];
     
-    // Loop untuk mengambil semua jadwal yang diinput
-    for ($i = 1; $i <= 7; $i++) {
+    // Loop untuk mengambil semua jadwal yang diinput (1=Senin..7=Minggu, 8=Hari Libur Nasional)
+    for ($i = 1; $i <= 8; $i++) {
         if (isset($_POST['hari_' . $i])) {
             // Jika jam buka dan tutup kosong, kirim sebagai jadwal libur dengan empty string
             $buka = isset($_POST['buka_' . $i]) ? trim($_POST['buka_' . $i]) : '';
@@ -108,7 +108,7 @@ if ($q_dokter) {
     }
 }
 
-// Array nama hari
+// Array nama hari (sesuai kode hari BPJS Antrean RS)
 $nama_hari = [
     1 => 'Senin',
     2 => 'Selasa',
@@ -116,7 +116,8 @@ $nama_hari = [
     4 => 'Kamis',
     5 => 'Jumat',
     6 => 'Sabtu',
-    7 => 'Minggu'
+    7 => 'Minggu',
+    8 => 'Hari Libur Nasional'
 ];
 ?>
 
@@ -207,6 +208,7 @@ $nama_hari = [
                     <li>Pilih kode poli dan dokter yang akan diupdate jadwalnya</li>
                     <li>Centang hari-hari yang ingin diupdate, lalu isi jam buka dan tutup</li>
                     <li><strong>Untuk jadwal LIBUR:</strong> Centang hari saja, kosongkan jam buka dan tutup</li>
+                    <li><strong>Untuk jadwal di Hari Libur Nasional (kode 8):</strong> Centang <em>Hari Libur Nasional (8)</em> lalu isi jam buka &amp; tutup untuk mengaktifkan praktek, atau kosongkan jam untuk meliburkan</li>
                     <li>Anda bisa update 1 hari saja atau beberapa hari sekaligus</li>
                     <li>Format jam harus HH:MM (contoh: 09:00, 14:30)</li>
                     <li>Jadwal akan tersinkronisasi dengan aplikasi HFIS BPJS</li>
@@ -256,7 +258,7 @@ $nama_hari = [
                                    name="hari_<?php echo $num; ?>" 
                                    value="1"
                                    onchange="toggleJadwal(<?php echo $num; ?>)">
-                            <label for="check_hari_<?php echo $num; ?>" class="jadwal-day">
+                            <label for="check_hari_<?php echo $num; ?>" class="jadwal-day" <?php echo $num === 8 ? 'style="color:#dc3545;"' : ''; ?>>
                                 <?php echo $hari; ?> (<?php echo $num; ?>)
                             </label>
                         </div>
@@ -382,8 +384,8 @@ $nama_hari = [
         }
         
         function resetAll() {
-            // Reset semua checkbox dan input
-            for (let i = 1; i <= 7; i++) {
+            // Reset semua checkbox dan input (1..8)
+            for (let i = 1; i <= 8; i++) {
                 const checkbox = document.getElementById('check_hari_' + i);
                 if (checkbox) {
                     checkbox.checked = false;
@@ -403,9 +405,9 @@ $nama_hari = [
                 return false;
             }
             
-            // Cek apakah minimal 1 jadwal dipilih
+            // Cek apakah minimal 1 jadwal dipilih (1..8)
             let hasJadwal = false;
-            for (let i = 1; i <= 7; i++) {
+            for (let i = 1; i <= 8; i++) {
                 const checkbox = document.getElementById('check_hari_' + i);
                 if (checkbox && checkbox.checked) {
                     const buka = document.getElementById('buka_' + i).value.trim();
