@@ -4,17 +4,83 @@ date_default_timezone_set('Asia/Jakarta');
 include 'koneksi.php';
 
 // ============================================================
-// KONSTANTA 6 JENIS OBAT KHUSUS EDUKASI MANDIRI (tabel `jenis`)
+// KONSTANTA 8 JENIS OBAT KHUSUS EDUKASI MANDIRI (tabel `jenis`)
 // ============================================================
 $SPECIAL_JENIS = [
     'J041' => 'Insulin',
     'J019' => 'Tetes Mata',
+    'J037' => 'Salep Mata',
     'J043' => 'Salep Kulit',
     'J024' => 'Suppo/Rektal',
-    'J037' => 'Salep Mata',
     'J044' => 'Tetes Telinga',
+    'J042' => 'Semprot Hidung',
+    'J021' => 'Inhaler',
 ];
 $SPECIAL_KDJNS_SQL = "'" . implode("','", array_keys($SPECIAL_JENIS)) . "'";
+
+// Panduan Cara Penggunaan resmi (terisi otomatis saat cetak)
+$PANDUAN_RESMI = [
+    'J041' => implode("\n", [
+        '- Cuci tangan terlebih dahulu',
+        '- Siapkan Insulin pen',
+        '- Bersihkan area yang akan disuntik menggunakan alcohol swab, tunggu hingga mengering',
+        '- Cubit kulit (lapisan lemak) menggunakan 2 jari',
+        '- Dorong jarum dengan sudut 90° / tegak lurus ke dalam kulit',
+        '- Tekan secara perlahan hingga dosis kembali ke angka 0',
+        '- Tahan pen insulin selama 5-10 detik sampai dosis terserap sempurna',
+        '- Setelah itu lepas cubitan, cabut jarum dan usap perlahan dengan kapas/tisu bersih (jangan dipijat)',
+    ]),
+    'J019' => implode("\n", [
+        '1. Cuci tangan pakai sabun dan air mengalir.',
+        '2. Bersihkan kelopak mata dengan air hangat atau kain lembab, lalu keringkan.',
+        '3. Condongkan kepala ke belakang, tarik kelopak bawah mata menggunakan jari telunjuk sehingga kelopak mata membentuk kantung.',
+        '4. Pegang botol tetes dengan menggunakan tangan lainnya sedekat mungkin dengan kelopak mata tanpa menyentuh bola mata. Tekan botol tetes secara perlahan sampai jumlah tetes cairan yang dibutuhkan masuk ke dalam kantung kelopak bawah mata, jangan mengedip.',
+        '5. Tutup mata selama 2 - 3 menit. Bersihkan cairan berlebih pada wajah dengan menggunakan tisu.',
+        '6. Jangan menyeka atau membilas ujung botol.',
+        '7. Pasang kembali tutup botol tetes mata dengan rapat.',
+        '8. Cuci tangan kembali hingga bersih.',
+    ]),
+    'J037' => implode("\n", [
+        '1. Cuci tangan pakai sabun dan air mengalir.',
+        '2. Bersihkan kelopak mata dengan air hangat atau kain lembab, lalu keringkan.',
+        '3. Hindari kontak langsung ujung tube dengan mata, tangan, atau permukaan lainnya.',
+        '4. Dongakkan kepala ke belakang kemudian tarik kelopak mata bagian bawah secara perlahan.',
+        '5. Oleskan salep mata ke dalam kelopak mata bagian bawah, lebih kurang 1 cm, kedipkan mata secara perlahan.',
+        '6. Pejamkan mata sekitar 1-2 menit untuk memastikan salep mata menyebar ke seluruh bagian mata.',
+        '7. Bersihkan salep mata berlebih dengan tisu. Tutup kembali salep mata dengan benar.',
+        '8. Cuci tangan kembali hingga bersih.',
+    ]),
+    'J042' => implode("\n", [
+        '1. Cuci tangan pakai sabun dan air mengalir.',
+        '2. Hembuskan udara melalui hidung.',
+        '3. Masukkan perlahan botol ke dalam satu lubang hidung. Tekan sisi lain hidung dengan satu jari untuk menutup lubang hidung lainnya.',
+        '4. Kepala tetap tegak.',
+        '5. Obat disemprotkan ke lubang hidung sambil menarik napas dengan cepat.',
+        '6. Ulangi di lubang hidung lainnya.',
+        '7. Cuci tangan kembali dengan bersih.',
+    ]),
+    'J021' => implode("\n", [
+        '1. Cuci tangan pakai sabun dan air mengalir.',
+        '2. Kocok inhaler 5-10 kali.',
+        '3. Membuka tutup inhaler.',
+        '4. Tarik napas sekuat mungkin dalam posisi tegak.',
+        '5. Lalu hembuskan napas secara perlahan.',
+        '6. Inhaler dipasang pada mulut (digigit dan ditutup rapat menggunakan bibir, agar obat yang dihisap tidak keluar dari rongga mulut).',
+        '7. Tarik napas perlahan, tekan bagian atas inhaler sambil tetap bernapas sampai tidak kuat menarik napas lagi.',
+        '8. Keluarkan inhaler dari rongga mulut, tahan napas selama 10 detik, kemudian hembuskan napas secara perlahan.',
+        '9. Kumur-kumur untuk membersihkan obat yang menempel di dalam mulut dan bersihkan kembali inhaler menggunakan tisu.',
+        '10. Cuci tangan kembali hingga bersih.',
+    ]),
+    'J024' => implode("\n", [
+        '1. Cuci tangan pakai sabun dan air mengalir.',
+        '2. Suppositoria dikeluarkan dari kemasan.',
+        '3. Lumasi suppositoria menggunakan air.',
+        '4. Miringkan tubuh Anda dan tarik kaki kanan Anda setinggi perut, bagian kaki kiri dengan posisi lurus.',
+        '5. Masukkan suppositoria dengan bagian yang runcing terlebih dahulu sedalam ½ - 1 inchi untuk anak-anak dan 1 inchi untuk dewasa.',
+        '6. Luruskan kaki Anda dengan posisi berbaring miring selama 5 menit agar suppositoria tidak keluar kembali.',
+        '7. Cuci tangan kembali hingga bersih.',
+    ]),
+];
 
 // ============================================================
 // DATA INSTANSI (KOP SURAT)
@@ -154,21 +220,10 @@ if ($noRawatParam !== '') {
         }
     }
 
-    // Susun teks default Nama Obat, Aturan Pakai & Cara Penggunaan (otomatis terisi untuk Insulin J041)
-    $panduanInsulin = implode("\n", [
-        '- Cuci tangan terlebih dahulu',
-        '- Siapkan Insulin pen',
-        '- Bersihkan area yang akan disuntik menggunakan alcohol swab, tunggu hingga mengering',
-        '- Cubit kulit (lapisan lemak) menggunakan 2 jari',
-        '- Dorong jarum dengan sudut 90° / tegak lurus ke dalam kulit',
-        '- Tekan secara perlahan hingga dosis kembali ke angka 0',
-        '- Tahan pen insulin selama 5-10 detik sampai dosis terserap sempurna',
-        '- Setelah itu lepas cubitan, cabut jarum dan usap perlahan dengan kapas/tisu bersih (jangan dipijat)',
-    ]);
-
+    // Susun teks default Nama Obat, Aturan Pakai & Cara Penggunaan (otomatis terisi untuk jenis yang memiliki panduan resmi)
     $namaObatLines = [];
     $aturanPakaiLines = [];
-    $hasInsulin = false;
+    $autoJenisSeen = [];
     $tglEdukasiRaw = '';
     $useNumbering = count($activeObatList) > 1;
     foreach ($activeObatList as $i => $o) {
@@ -176,8 +231,8 @@ if ($noRawatParam !== '') {
         $namaObatLines[] = $prefix . trim($o['nama_brng']);
         $aturanTxt = trim((string)$o['aturan_pakai']);
         $aturanPakaiLines[] = $prefix . ($aturanTxt !== '' ? $aturanTxt : '-');
-        if ($o['kdjns'] === 'J041') {
-            $hasInsulin = true;
+        if (isset($PANDUAN_RESMI[$o['kdjns']]) && !isset($autoJenisSeen[$o['kdjns']])) {
+            $autoJenisSeen[$o['kdjns']] = $SPECIAL_JENIS[$o['kdjns']] ?? $o['nm_jenis'];
         }
         if (!empty($o['tgl_pemberian']) && $o['tgl_pemberian'] > $tglEdukasiRaw) {
             $tglEdukasiRaw = $o['tgl_pemberian'];
@@ -189,7 +244,13 @@ if ($noRawatParam !== '') {
     $tglEdukasiFmt = date('d-m-Y', strtotime($tglEdukasiRaw));
     $defaultNamaObatText = implode("\n", $namaObatLines);
     $defaultAturanPakaiText = implode("\n", $aturanPakaiLines);
-    $defaultCaraPakaiText = $hasInsulin ? $panduanInsulin : '';
+
+    $caraPakaiBlocks = [];
+    foreach ($autoJenisSeen as $kdJ => $nmJ) {
+        $body = $PANDUAN_RESMI[$kdJ];
+        $caraPakaiBlocks[] = (count($autoJenisSeen) > 1) ? "[{$nmJ}]\n{$body}" : $body;
+    }
+    $defaultCaraPakaiText = implode("\n\n", $caraPakaiBlocks);
 
     $tglLahirFmt = (!empty($pasien['tgl_lahir']) && $pasien['tgl_lahir'] !== '0000-00-00')
         ? date('d-m-Y', strtotime($pasien['tgl_lahir']))
@@ -653,41 +714,14 @@ if ($noRawatParam !== '') {
 const ALL_OBAT = <?php echo json_encode($obatList, JSON_UNESCAPED_UNICODE); ?>;
 let currentObatList = <?php echo json_encode($activeObatList, JSON_UNESCAPED_UNICODE); ?>;
 
-const PANDUAN_JENIS = {
-    'J041': [
-        '- Cuci tangan terlebih dahulu',
-        '- Siapkan Insulin pen',
-        '- Bersihkan area yang akan disuntik menggunakan alcohol swab, tunggu hingga mengering',
-        '- Cubit kulit (lapisan lemak) menggunakan 2 jari',
-        '- Dorong jarum dengan sudut 90° / tegak lurus ke dalam kulit',
-        '- Tekan secara perlahan hingga dosis kembali ke angka 0',
-        '- Tahan pen insulin selama 5-10 detik sampai dosis terserap sempurna',
-        '- Setelah itu lepas cubitan, cabut jarum dan usap perlahan dengan kapas/tisu bersih (jangan dipijat)'
-    ].join('\n'),
-    'J019': [
-        '1. Cuci tangan sebelum menggunakan obat.',
-        '2. Tengadahkan kepala, tarik kelopak mata bawah membentuk kantung.',
-        '3. Teteskan obat tanpa menyentuh ujung botol ke mata.',
-        '4. Pejamkan mata 1-2 menit, tekan lembut sudut mata dekat hidung.',
-        '5. Beri jeda 5-10 menit bila memakai tetes mata lain.'
-    ].join('\n'),
-    'J037': [
-        '1. Cuci tangan sebelum mengoleskan salep mata.',
-        '2. Tarik kelopak mata bawah, oleskan tipis ±1 cm di kantung kelopak bawah.',
-        '3. Jangan sentuh ujung tube ke mata.',
-        '4. Pejamkan mata 1-2 menit agar salep merata (penglihatan mungkin buram sesaat).'
-    ].join('\n'),
+const PANDUAN_RESMI = <?php echo json_encode($PANDUAN_RESMI, JSON_UNESCAPED_UNICODE); ?>;
+const SPECIAL_JENIS_LABELS = <?php echo json_encode($SPECIAL_JENIS, JSON_UNESCAPED_UNICODE); ?>;
+
+const PANDUAN_JENIS = Object.assign({
     'J043': [
         '1. Cuci tangan dan bersihkan area kulit yang akan dioles, lalu keringkan.',
         '2. Oleskan salep tipis dan merata pada area yang sakit.',
         '3. Cuci tangan kembali setelah pemakaian (kecuali area tangan yang diobati).'
-    ].join('\n'),
-    'J024': [
-        '1. Cuci tangan, buka pembungkus suppositoria/rectal tube.',
-        '2. Berbaring miring dengan satu lutut ditekuk ke arah dada.',
-        '3. Masukkan perlahan ke dalam anus (bagian runcing terlebih dahulu).',
-        '4. Tetap berbaring ±10-15 menit agar obat tidak keluar kembali.',
-        '5. Cuci tangan setelah pemakaian.'
     ].join('\n'),
     'J044': [
         '1. Cuci tangan, hangatkan botol di genggaman tangan ±1-2 menit.',
@@ -696,7 +730,7 @@ const PANDUAN_JENIS = {
         '4. Teteskan sesuai dosis tanpa menyentuh ujung penetes ke telinga.',
         '5. Pertahankan posisi miring ±3-5 menit.'
     ].join('\n')
-};
+}, PANDUAN_RESMI);
 
 function syncApoteker(val) {
     document.getElementById('cellApoteker').textContent = val;
@@ -730,8 +764,17 @@ function switchObatChoice(kodeBrng) {
     const aturanLines = currentObatList.map((o, idx) => (useNum ? (idx + 1) + '. ' : '') + ((o.aturan_pakai || '').trim() || '-'));
     document.getElementById('fieldNamaObat').textContent = namaLines.join('\n');
     document.getElementById('fieldAturanPakai').textContent = aturanLines.join('\n');
-    const hasIns = currentObatList.some(o => o.kdjns === 'J041');
-    document.getElementById('fieldCaraPakai').textContent = hasIns ? PANDUAN_JENIS['J041'] : '';
+
+    // Auto-isi panduan resmi untuk semua jenis yang punya panduan resmi (Insulin, Salep Mata, Semprot Hidung, Inhaler, Suppositoria)
+    const autoJenis = [];
+    currentObatList.forEach(o => {
+        if (o.kdjns && PANDUAN_RESMI[o.kdjns] && !autoJenis.some(x => x.kdjns === o.kdjns)) {
+            autoJenis.push({ kdjns: o.kdjns, nama: SPECIAL_JENIS_LABELS[o.kdjns] || o.nm_jenis || o.kdjns });
+        }
+    });
+    const autoBlocks = autoJenis.map(j => autoJenis.length > 1 ? `[${j.nama}]\n${PANDUAN_RESMI[j.kdjns]}` : PANDUAN_RESMI[j.kdjns]);
+    document.getElementById('fieldCaraPakai').textContent = autoBlocks.join('\n\n');
+
     let maxTgl = '';
     currentObatList.forEach(o => {
         if (o.tgl_pemberian && o.tgl_pemberian > maxTgl) maxTgl = o.tgl_pemberian;
@@ -1037,6 +1080,8 @@ $currentQueryStr = '?' . http_build_query([
         .b-J043 { background: #fef3c7; color: #92400e; }
         .b-J024 { background: #f3e8ff; color: #6b21a8; }
         .b-J044 { background: #ccfbf1; color: #115e59; }
+        .b-J042 { background: #fce7f3; color: #9d174d; }
+        .b-J021 { background: #ffedd5; color: #9a3412; }
 
         .obat-item {
             padding: 4px 0;
@@ -1122,7 +1167,7 @@ $currentQueryStr = '?' . http_build_query([
             <div class="form-group">
                 <label for="kdjns">Jenis Obat Khusus</label>
                 <select id="kdjns" name="kdjns" class="form-control">
-                    <option value="">-- Semua (6 Jenis Khusus) --</option>
+                    <option value="">-- Semua (<?php echo count($SPECIAL_JENIS); ?> Jenis Khusus) --</option>
                     <?php foreach ($SPECIAL_JENIS as $kd => $nm): ?>
                         <option value="<?php echo htmlspecialchars($kd); ?>" <?php echo $filterJenis === $kd ? 'selected' : ''; ?>>
                             <?php echo htmlspecialchars($nm . ' (' . $kd . ')'); ?>
@@ -1169,7 +1214,7 @@ $currentQueryStr = '?' . http_build_query([
                 </thead>
                 <tbody>
                     <?php if (empty($patients)): ?>
-                        <tr><td colspan="5" class="empty-state">Tidak ada pasien yang menerima obat khusus (Insulin, Tetes Mata, Salep Kulit, Suppo/Rektal, Salep Mata, Tetes Telinga) pada filter ini.</td></tr>
+                        <tr><td colspan="5" class="empty-state">Tidak ada pasien yang menerima obat khusus (<?php echo htmlspecialchars(implode(', ', $SPECIAL_JENIS)); ?>) pada filter ini.</td></tr>
                     <?php else: ?>
                         <?php foreach ($patients as $idx => $p): ?>
                             <?php
