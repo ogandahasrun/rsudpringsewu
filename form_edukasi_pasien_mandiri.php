@@ -927,11 +927,15 @@ $sql = "SELECT
         WHERE " . implode(' AND ', $where) . "
         GROUP BY rp.no_rawat, b.kode_brng
         ORDER BY tgl_obat DESC, rp.no_rawat DESC, b.nama_brng ASC
-        LIMIT 300";
+        LIMIT 5000";
 
-// Kelompokkan per pasien (no_rawat) agar 1 pasien dengan 2 insulin mudah dilihat & dicetak
+// Kelompokkan per pasien (no_rawat) agar 1 pasien dengan 2 obat khusus mudah dilihat & dicetak
 $groupedPatients = [];
+$isTruncated = false;
 if ($resList = mysqli_query($koneksi, $sql)) {
+    if (mysqli_num_rows($resList) >= 5000) {
+        $isTruncated = true;
+    }
     while ($row = mysqli_fetch_assoc($resList)) {
         $nr = $row['no_rawat'];
         if (!isset($groupedPatients[$nr])) {
@@ -1138,6 +1142,11 @@ $currentQueryStr = '?' . http_build_query([
 
     <?php if (isset($_GET['err']) && $_GET['err'] === 'not_found'): ?>
         <div class="alert-err">Data pasien dengan nomor rawat tersebut tidak ditemukan.</div>
+    <?php endif; ?>
+    <?php if ($isTruncated): ?>
+        <div class="alert-err" style="background:#fef3c7;border-color:#fcd34d;color:#92400e;">
+            <i class="fa-solid fa-triangle-exclamation"></i> Data melebihi batas tampilan 5.000 baris obat. Persempit rentang tanggal agar seluruh data pada periode tersebut tampil lengkap.
+        </div>
     <?php endif; ?>
 
     <div class="card">
