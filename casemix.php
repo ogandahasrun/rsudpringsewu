@@ -156,6 +156,10 @@ if ($row_instansi = mysqli_fetch_assoc($result_instansi)) {
                 <i class="fas fa-file-excel"></i>
                 <span>Hapus Gabung Berkas Klaim</span>
             </a>
+            <a href="verifikasi_soapie_dokter.php" title="Verifikasi & Koreksi SOAPIE / TTV (Dokter Umum)">
+                <i class="fas fa-user-md"></i>
+                <span>Verifikasi SOAPIE &amp; TTV (Dokter Umum)</span>
+            </a>
         </div>
     </div>
     <footer>by IT rsudpringsewu</footer>
