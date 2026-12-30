@@ -87,6 +87,18 @@ $PANDUAN_RESMI = [
         '6. Luruskan kaki Anda dengan posisi berbaring miring selama 5 menit agar suppositoria tidak keluar kembali.',
         '7. Cuci tangan kembali hingga bersih.',
     ]),
+    'J044' => implode("\n", [
+        '1. Cuci tangan pakai sabun dan air mengalir.',
+        '2. Bersihkan luar telinga dengan air hangat atau kain lembab, lalu keringkan.',
+        '3. Pastikan kondisi ujung botol tidak rusak.',
+        '4. Genggam botol obat dengan tangan selama 1-2 menit untuk menghangatkan dan kocok perlahan.',
+        '5. Miringkan kepala sehingga telinga yang sakit menghadap ke atas dan teteskan sesuai dosis pada lubang telinga.',
+        '6. Untuk anak < 3 tahun, tarik daun telinga ke bawah dan ke belakang.',
+        '7. Untuk anak > 3 tahun dan dewasa, tarik daun telinga ke atas dan ke belakang.',
+        '8. Tekan lembut anak telinga.',
+        '9. Pertahankan posisi kepala 1-2 menit.',
+        '10. Pasang kembali tutup botol tetes telinga dengan rapat. Jangan menyeka atau membilas ujung botol tetes.',
+    ]),
 ];
 
 // ============================================================
@@ -724,15 +736,7 @@ let currentObatList = <?php echo json_encode($activeObatList, JSON_UNESCAPED_UNI
 const PANDUAN_RESMI = <?php echo json_encode($PANDUAN_RESMI, JSON_UNESCAPED_UNICODE); ?>;
 const SPECIAL_JENIS_LABELS = <?php echo json_encode($SPECIAL_JENIS, JSON_UNESCAPED_UNICODE); ?>;
 
-const PANDUAN_JENIS = Object.assign({
-    'J044': [
-        '1. Cuci tangan, hangatkan botol di genggaman tangan ±1-2 menit.',
-        '2. Miringkan kepala sehingga telinga yang sakit menghadap ke atas.',
-        '3. Tarik daun telinga perlahan (dewasa: ke atas-belakang; anak: ke bawah-belakang).',
-        '4. Teteskan sesuai dosis tanpa menyentuh ujung penetes ke telinga.',
-        '5. Pertahankan posisi miring ±3-5 menit.'
-    ].join('\n')
-}, PANDUAN_RESMI);
+const PANDUAN_JENIS = Object.assign({}, PANDUAN_RESMI);
 
 function syncApoteker(val) {
     document.getElementById('cellApoteker').textContent = val;
