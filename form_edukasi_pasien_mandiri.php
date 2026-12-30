@@ -50,6 +50,13 @@ $PANDUAN_RESMI = [
         '7. Bersihkan salep mata berlebih dengan tisu. Tutup kembali salep mata dengan benar.',
         '8. Cuci tangan kembali hingga bersih.',
     ]),
+    'J043' => implode("\n", [
+        '1. Cuci tangan pakai sabun dan air mengalir.',
+        '2. Bersihkan luka atau bagian yang bermasalah, lalu tepuk-tepuk hingga kering perlahan.',
+        '3. Ambil secukupnya di ujung jari dan oleskan tipis-tipis hanya di area yang sakit, jangan dijadikan pelembap ke seluruh tubuh.',
+        '4. Jangan menutup area bersalep dengan perban/kasa kecuali diminta dokter.',
+        '5. Cuci tangan kembali hingga bersih.',
+    ]),
     'J042' => implode("\n", [
         '1. Cuci tangan pakai sabun dan air mengalir.',
         '2. Hembuskan udara melalui hidung.',
@@ -718,11 +725,6 @@ const PANDUAN_RESMI = <?php echo json_encode($PANDUAN_RESMI, JSON_UNESCAPED_UNIC
 const SPECIAL_JENIS_LABELS = <?php echo json_encode($SPECIAL_JENIS, JSON_UNESCAPED_UNICODE); ?>;
 
 const PANDUAN_JENIS = Object.assign({
-    'J043': [
-        '1. Cuci tangan dan bersihkan area kulit yang akan dioles, lalu keringkan.',
-        '2. Oleskan salep tipis dan merata pada area yang sakit.',
-        '3. Cuci tangan kembali setelah pemakaian (kecuali area tangan yang diobati).'
-    ].join('\n'),
     'J044': [
         '1. Cuci tangan, hangatkan botol di genggaman tangan ±1-2 menit.',
         '2. Miringkan kepala sehingga telinga yang sakit menghadap ke atas.',
