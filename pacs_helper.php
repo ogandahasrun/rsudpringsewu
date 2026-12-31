@@ -25,6 +25,9 @@ if (!defined('PACS_LOG_FILE')) {
 if (!defined('PACS_HEARTBEAT_FILE')) {
     define('PACS_HEARTBEAT_FILE', PACS_LOG_DIR . DIRECTORY_SEPARATOR . 'pacs_auto_sync_heartbeat.json');
 }
+if (!defined('PACS_REPORT_STATE_FILE')) {
+    define('PACS_REPORT_STATE_FILE', PACS_LOG_DIR . DIRECTORY_SEPARATOR . 'pacs_report_sync_state.json');
+}
 
 // =========================================================================
 // KONFIGURASI, LOGGING, & STATUS DAEMON (CROSS-PLATFORM)
@@ -48,13 +51,17 @@ function pacsLog($message) {
 
 function pacsGetConfig() {
     $defaults = [
-        'enabled'             => true,
-        'trigger_mode'        => 'permintaan',
-        'interval_seconds'    => 15,
-        'lookback_days'       => 1,
-        'cutoff_date'         => date('Y-m-d'),
-        'attending_doctor_id' => '',
-        'max_batch_per_cycle' => 50,
+        'enabled'                => true,
+        'trigger_mode'           => 'permintaan',
+        'interval_seconds'       => 15,
+        'lookback_days'          => 1,
+        'cutoff_date'            => date('Y-m-d'),
+        'attending_doctor_id'    => '',
+        'max_batch_per_cycle'    => 50,
+        'report_sync_enabled'    => true,
+        'report_status_filter'   => 'FN',
+        'report_lookback_days'   => 14,
+        'report_update_existing' => true,
     ];
     if (file_exists(PACS_CONFIG_FILE)) {
         if (function_exists('opcache_invalidate')) {
@@ -74,6 +81,11 @@ function pacsGetConfig() {
         $defaults['cutoff_date'] = date('Y-m-d');
     }
     $defaults['attending_doctor_id'] = trim((string)$defaults['attending_doctor_id']);
+    $defaults['report_sync_enabled'] = !empty($defaults['report_sync_enabled']);
+    $stFilter = strtoupper(trim((string)($defaults['report_status_filter'] ?? 'FN')));
+    $defaults['report_status_filter'] = ($stFilter !== '') ? $stFilter : 'FN';
+    $defaults['report_lookback_days'] = max(1, min(90, (int)($defaults['report_lookback_days'] ?? 14)));
+    $defaults['report_update_existing'] = !empty($defaults['report_update_existing']);
     return $defaults;
 }
 
@@ -89,9 +101,14 @@ function pacsSaveConfig(array $newCfg) {
         $cfg['cutoff_date'] = $cur['cutoff_date'];
     }
     $cfg['attending_doctor_id'] = trim((string)$cfg['attending_doctor_id']);
+    $cfg['report_sync_enabled'] = !empty($cfg['report_sync_enabled']);
+    $stFilter = strtoupper(trim((string)($cfg['report_status_filter'] ?? 'FN')));
+    $cfg['report_status_filter'] = ($stFilter !== '') ? $stFilter : 'FN';
+    $cfg['report_lookback_days'] = max(1, min(90, (int)($cfg['report_lookback_days'] ?? 14)));
+    $cfg['report_update_existing'] = !empty($cfg['report_update_existing']);
 
     $export = var_export($cfg, true);
-    $php = "<?php\n/**\n * Konfigurasi Auto-Sync Permintaan Radiologi -> PACS (order_table)\n * Diperbarui: " . date('Y-m-d H:i:s') . " WIB\n */\nreturn " . $export . ";\n";
+    $php = "<?php\n/**\n * Konfigurasi Auto-Sync Permintaan Radiologi <-> PACS (order_table & hasil_radiologi)\n * Diperbarui: " . date('Y-m-d H:i:s') . " WIB\n */\nreturn " . $export . ";\n";
     $ok = @file_put_contents(PACS_CONFIG_FILE, $php, LOCK_EX) !== false;
     if ($ok && function_exists('opcache_invalidate')) {
         @opcache_invalidate(PACS_CONFIG_FILE, true);
@@ -112,12 +129,13 @@ function pacsWriteHeartbeat(array $info) {
 
 function pacsGetDaemonStatus() {
     $status = [
-        'running'    => false,
-        'pid'        => null,
-        'updated_at' => null,
-        'mode'       => null,
-        'last_sent'  => 0,
-        'os'         => null,
+        'running'           => false,
+        'pid'               => null,
+        'updated_at'        => null,
+        'mode'              => null,
+        'last_sent'         => 0,
+        'last_report_saved' => 0,
+        'os'                => null,
     ];
     if (file_exists(PACS_LOCK_FILE)) {
         $fp = @fopen(PACS_LOCK_FILE, 'r+');
@@ -137,6 +155,7 @@ function pacsGetDaemonStatus() {
             $status['updated_at'] = $hb['updated_at'] ?? null;
             $status['mode'] = $hb['mode'] ?? null;
             $status['last_sent'] = (int)($hb['last_sent'] ?? 0);
+            $status['last_report_saved'] = (int)($hb['last_report_saved'] ?? 0);
             $status['os'] = $hb['os'] ?? null;
             // Fallback deteksi hidup untuk cron/daemon jika heartbeat segar (< 90 detik)
             if (!$status['running'] && isset($hb['ts']) && (time() - (int)$hb['ts']) <= 90) {
@@ -656,6 +675,423 @@ function pacsRunAutoSyncCycle($koneksi, array $cfg = null, $dryRun = false) {
             $errMsg = "{$row['noorder']} / {$payload['procedure']}: " . ($ins['msg'] ?? 'error');
             $result['errors'][] = $errMsg;
             pacsLog("ERR {$errMsg}");
+        }
+    }
+
+    return $result;
+}
+
+// =========================================================================
+// ENGINE SYNC HASIL BACA (EXPERTISE): order_table.report (status=FN) -> hasil_radiologi.hasil
+// =========================================================================
+
+function pacsLoadReportSyncState() {
+    if (!file_exists(PACS_REPORT_STATE_FILE)) {
+        return [];
+    }
+    $decoded = @json_decode((string)@file_get_contents(PACS_REPORT_STATE_FILE), true);
+    return is_array($decoded) ? $decoded : [];
+}
+
+function pacsSaveReportSyncState(array $state) {
+    pacsEnsureLogDir();
+    // Jaga ukuran file state tetap ringkas (simpan maks 5000 entri terbaru)
+    if (count($state) > 5000) {
+        uasort($state, function ($a, $b) {
+            return strcmp((string)($b['synced_at'] ?? ''), (string)($a['synced_at'] ?? ''));
+        });
+        $state = array_slice($state, 0, 5000, true);
+    }
+    @file_put_contents(
+        PACS_REPORT_STATE_FILE,
+        json_encode($state, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE),
+        LOCK_EX
+    );
+}
+
+/**
+ * Cari pasangan (tgl_periksa, jam) pada periksa_radiologi yang cocok untuk 1 baris order_table.
+ * Wajib cocok dengan periksa_radiologi agar tampil di UI & cetakan Hasil Radiologi SIMRS Khanza.
+ */
+function pacsResolvePeriksaKey($koneksi, array $otRow) {
+    $noRawat = trim((string)($otRow['no_rawat'] ?? ''));
+    $kdPrw   = trim((string)($otRow['procedure'] ?? ''));
+    $acc     = trim((string)($otRow['accessionnumber'] ?? ''));
+    if ($noRawat === '' || $kdPrw === '') {
+        return null;
+    }
+
+    // 1. Cek apakah ada permintaan_radiologi dengan tgl_hasil/jam_hasil yang cocok dengan accessionnumber
+    $noOrderMatch = null;
+    if ($acc !== '') {
+        $sqlPr = "SELECT pr.noorder, pr.tgl_hasil, pr.jam_hasil
+                  FROM permintaan_radiologi pr
+                  WHERE pr.no_rawat = ?
+                    AND (CONCAT(REPLACE(pr.noorder, 'PR', ''), ?) = ? OR pr.noorder = ?)
+                  ORDER BY pr.tgl_permintaan DESC, pr.jam_permintaan DESC
+                  LIMIT 1";
+        if ($stPr = mysqli_prepare($koneksi, $sqlPr)) {
+            mysqli_stmt_bind_param($stPr, 'ssss', $noRawat, $kdPrw, $acc, $acc);
+            mysqli_stmt_execute($stPr);
+            $rPr = mysqli_stmt_get_result($stPr);
+            if ($rPr && ($prRow = mysqli_fetch_assoc($rPr))) {
+                $noOrderMatch = $prRow['noorder'];
+                if (!empty($prRow['tgl_hasil']) && $prRow['tgl_hasil'] !== '0000-00-00'
+                    && !empty($prRow['jam_hasil']) && $prRow['jam_hasil'] !== '00:00:00') {
+                    // Verifikasi bahwa kunci ini benar ada di periksa_radiologi
+                    $stChk = mysqli_prepare($koneksi, "SELECT tgl_periksa, jam FROM periksa_radiologi WHERE no_rawat = ? AND kd_jenis_prw = ? AND tgl_periksa = ? AND jam = ? LIMIT 1");
+                    if ($stChk) {
+                        mysqli_stmt_bind_param($stChk, 'ssss', $noRawat, $kdPrw, $prRow['tgl_hasil'], $prRow['jam_hasil']);
+                        mysqli_stmt_execute($stChk);
+                        $rChk = mysqli_stmt_get_result($stChk);
+                        if ($rChk && ($hit = mysqli_fetch_assoc($rChk))) {
+                            mysqli_stmt_close($stChk);
+                            mysqli_stmt_close($stPr);
+                            return [
+                                'no_rawat'    => $noRawat,
+                                'tgl_periksa' => $hit['tgl_periksa'],
+                                'jam'         => $hit['jam'],
+                                'noorder'     => $noOrderMatch,
+                            ];
+                        }
+                        mysqli_stmt_close($stChk);
+                    }
+                }
+            }
+            mysqli_stmt_close($stPr);
+        }
+    }
+
+    // 2. Cari langsung di periksa_radiologi berdasarkan (no_rawat, kd_jenis_prw) terbaru
+    $sqlPer = "SELECT tgl_periksa, jam
+               FROM periksa_radiologi
+               WHERE no_rawat = ? AND kd_jenis_prw = ?
+               ORDER BY tgl_periksa DESC, jam DESC
+               LIMIT 1";
+    if ($stPer = mysqli_prepare($koneksi, $sqlPer)) {
+        mysqli_stmt_bind_param($stPer, 'ss', $noRawat, $kdPrw);
+        mysqli_stmt_execute($stPer);
+        $rPer = mysqli_stmt_get_result($stPer);
+        if ($rPer && ($perRow = mysqli_fetch_assoc($rPer))) {
+            mysqli_stmt_close($stPer);
+            return [
+                'no_rawat'    => $noRawat,
+                'tgl_periksa' => $perRow['tgl_periksa'],
+                'jam'         => $perRow['jam'],
+                'noorder'     => $noOrderMatch,
+            ];
+        }
+        mysqli_stmt_close($stPer);
+    }
+
+    return null;
+}
+
+/**
+ * Sinkronisasi 1 baris order_table (by ID) ke hasil_radiologi secara manual dari tombol UI
+ */
+function pacsSyncSingleOrderReport($koneksi, $orderId, $forceOverwriteManual = false) {
+    $cfg = pacsGetConfig();
+    $statusReq = strtoupper(trim((string)$cfg['report_status_filter']));
+    if ($statusReq === '') $statusReq = 'FN';
+
+    $stmt = mysqli_prepare($koneksi, "SELECT id, no_rawat, accessionnumber, `procedure`, procedurename, status, report, approvedate, approvetime, approver FROM order_table WHERE id = ? LIMIT 1");
+    if (!$stmt) {
+        return ['ok' => false, 'msg' => 'Gagal query order_table: ' . mysqli_error($koneksi)];
+    }
+    mysqli_stmt_bind_param($stmt, 'i', $orderId);
+    mysqli_stmt_execute($stmt);
+    $res = mysqli_stmt_get_result($stmt);
+    $ot = $res ? mysqli_fetch_assoc($res) : null;
+    mysqli_stmt_close($stmt);
+
+    if (!$ot) {
+        return ['ok' => false, 'msg' => 'Data order_table tidak ditemukan.'];
+    }
+    $otStatus = strtoupper(trim((string)($ot['status'] ?? '')));
+    if ($otStatus !== $statusReq) {
+        return ['ok' => false, 'msg' => "Status PACS masih '{$otStatus}' (wajib '{$statusReq}' agar hasil final)."];
+    }
+    $reportRaw = (string)($ot['report'] ?? '');
+    if (trim($reportRaw) === '') {
+        return ['ok' => false, 'msg' => 'Field report di order_table masih kosong.'];
+    }
+
+    $key = pacsResolvePeriksaKey($koneksi, $ot);
+    if (!$key) {
+        return ['ok' => false, 'msg' => "Data periksa_radiologi belum diinput petugas di SIMRS Khanza untuk No. Rawat {$ot['no_rawat']} ({$ot['procedure']}). Input tindakan radiologi di Khanza terlebih dahulu."];
+    }
+
+    return pacsApplyReportToHasilRadiologi($koneksi, $key, [$ot], $forceOverwriteManual, true, false);
+}
+
+/**
+ * Tulis atau update hasil_radiologi untuk satu kunci (no_rawat, tgl_periksa, jam).
+ * Format isi: Opsi A — persis isi field order_table.report apa adanya.
+ * Bila beberapa order_table FN berbagi (no_rawat, tgl_periksa, jam) yang persis sama, digabung dengan pemisah baris kosong.
+ */
+function pacsApplyReportToHasilRadiologi($koneksi, array $key, array $otRows, $forceOverwriteManual = false, $allowUpdate = true, $dryRun = false) {
+    $noRawat    = $key['no_rawat'];
+    $tglPeriksa = $key['tgl_periksa'];
+    $jam        = $key['jam'];
+    $noorder    = $key['noorder'] ?? null;
+
+    // Susun isi report apa adanya (Opsi A)
+    $parts = [];
+    $orderIds = [];
+    foreach ($otRows as $r) {
+        $rep = (string)($r['report'] ?? '');
+        if (trim($rep) !== '') {
+            $parts[] = $rep;
+            $orderIds[] = (int)$r['id'];
+        }
+    }
+    if (empty($parts)) {
+        return ['ok' => false, 'action' => 'empty', 'msg' => 'Report kosong.'];
+    }
+    $finalReport = (count($parts) === 1) ? $parts[0] : implode("\n\n", $parts);
+    $newHash = md5($finalReport);
+    $stateKey = "{$noRawat}|{$tglPeriksa}|{$jam}";
+
+    // Cek apakah sudah ada baris di hasil_radiologi
+    $existingExists = false;
+    $existingHasil  = '';
+    $stChk = mysqli_prepare($koneksi, "SELECT hasil FROM hasil_radiologi WHERE no_rawat = ? AND tgl_periksa = ? AND jam = ? LIMIT 1");
+    if (!$stChk) {
+        return ['ok' => false, 'action' => 'error', 'msg' => 'Prepare cek hasil_radiologi gagal: ' . mysqli_error($koneksi)];
+    }
+    mysqli_stmt_bind_param($stChk, 'sss', $noRawat, $tglPeriksa, $jam);
+    mysqli_stmt_execute($stChk);
+    $rChk = mysqli_stmt_get_result($stChk);
+    if ($rChk && ($hrRow = mysqli_fetch_assoc($rChk))) {
+        $existingExists = true;
+        $existingHasil = (string)$hrRow['hasil'];
+    }
+    mysqli_stmt_close($stChk);
+
+    $state = pacsLoadReportSyncState();
+    $tracked = isset($state[$stateKey]) && is_array($state[$stateKey]) ? $state[$stateKey] : null;
+
+    // Jika sudah persis sama -> tidak perlu tulis ulang
+    if ($existingExists && $existingHasil === $finalReport) {
+        if (!$dryRun && (!$tracked || ($tracked['hash'] ?? '') !== $newHash)) {
+            $state[$stateKey] = [
+                'hash'      => $newHash,
+                'order_ids' => $orderIds,
+                'synced_at' => date('Y-m-d H:i:s'),
+            ];
+            pacsSaveReportSyncState($state);
+        }
+        return ['ok' => true, 'action' => 'unchanged', 'msg' => 'Sudah sinkron (isi identik).'];
+    }
+
+    // Jika sudah ada isi di hasil_radiologi tapi berbeda
+    if ($existingExists) {
+        if (!$allowUpdate && trim($existingHasil) !== '') {
+            return ['ok' => true, 'action' => 'skipped_existing', 'msg' => 'Sudah ada hasil dan mode update nonaktif.'];
+        }
+        $isManagedByPacs = ($tracked !== null) || (trim($existingHasil) === '');
+        if (!$isManagedByPacs && !$forceOverwriteManual) {
+            return [
+                'ok'     => true,
+                'action' => 'skipped_manual',
+                'msg'    => "Sudah terisi manual di Khanza untuk {$noRawat} ({$tglPeriksa} {$jam}); dilewati agar tidak menimpa ketikan manual.",
+            ];
+        }
+
+        if ($dryRun) {
+            return ['ok' => true, 'action' => 'updated', 'msg' => '[DRY-RUN] Akan meng-update hasil_radiologi (revisi/addendum PACS).'];
+        }
+
+        $stUpd = mysqli_prepare($koneksi, "UPDATE hasil_radiologi SET hasil = ? WHERE no_rawat = ? AND tgl_periksa = ? AND jam = ?");
+        if (!$stUpd) {
+            return ['ok' => false, 'action' => 'error', 'msg' => 'Prepare UPDATE hasil_radiologi gagal: ' . mysqli_error($koneksi)];
+        }
+        mysqli_stmt_bind_param($stUpd, 'ssss', $finalReport, $noRawat, $tglPeriksa, $jam);
+        $ok = mysqli_stmt_execute($stUpd);
+        $err = mysqli_stmt_error($stUpd);
+        mysqli_stmt_close($stUpd);
+        if (!$ok) {
+            return ['ok' => false, 'action' => 'error', 'msg' => 'Gagal UPDATE hasil_radiologi: ' . $err];
+        }
+
+        $state[$stateKey] = [
+            'hash'      => $newHash,
+            'order_ids' => $orderIds,
+            'synced_at' => date('Y-m-d H:i:s'),
+        ];
+        pacsSaveReportSyncState($state);
+
+        $idTag = implode(',', $orderIds);
+        pacsLog("REPORT_UPD Order=#{$idTag} | {$noRawat} | {$tglPeriksa} {$jam} | len=" . strlen($finalReport));
+        return ['ok' => true, 'action' => 'updated', 'msg' => "Hasil radiologi berhasil diperbarui (revisi PACS) untuk {$noRawat} ({$tglPeriksa} {$jam})."];
+    }
+
+    // Kasus INSERT baru ke hasil_radiologi
+    if ($dryRun) {
+        return ['ok' => true, 'action' => 'inserted', 'msg' => '[DRY-RUN] Akan menyimpan hasil baru ke hasil_radiologi.'];
+    }
+
+    $stIns = mysqli_prepare($koneksi, "INSERT INTO hasil_radiologi (no_rawat, tgl_periksa, jam, hasil) VALUES (?, ?, ?, ?)");
+    if (!$stIns) {
+        return ['ok' => false, 'action' => 'error', 'msg' => 'Prepare INSERT hasil_radiologi gagal: ' . mysqli_error($koneksi)];
+    }
+    mysqli_stmt_bind_param($stIns, 'ssss', $noRawat, $tglPeriksa, $jam, $finalReport);
+    $ok = mysqli_stmt_execute($stIns);
+    $err = mysqli_stmt_error($stIns);
+    mysqli_stmt_close($stIns);
+    if (!$ok) {
+        return ['ok' => false, 'action' => 'error', 'msg' => 'Gagal INSERT hasil_radiologi: ' . $err];
+    }
+
+    // Perbarui tgl_hasil & jam_hasil di permintaan_radiologi jika masih kosong (0000-00-00)
+    if (!empty($noorder)) {
+        if ($stPrUpd = mysqli_prepare($koneksi, "UPDATE permintaan_radiologi SET tgl_hasil = ?, jam_hasil = ? WHERE noorder = ? AND (tgl_hasil IS NULL OR tgl_hasil = '0000-00-00')")) {
+            mysqli_stmt_bind_param($stPrUpd, 'sss', $tglPeriksa, $jam, $noorder);
+            @mysqli_stmt_execute($stPrUpd);
+            mysqli_stmt_close($stPrUpd);
+        }
+    }
+
+    $state[$stateKey] = [
+        'hash'      => $newHash,
+        'order_ids' => $orderIds,
+        'synced_at' => date('Y-m-d H:i:s'),
+    ];
+    pacsSaveReportSyncState($state);
+
+    $idTag = implode(',', $orderIds);
+    pacsLog("REPORT_INS Order=#{$idTag} | {$noRawat} | {$tglPeriksa} {$jam} | len=" . strlen($finalReport));
+    return ['ok' => true, 'action' => 'inserted', 'msg' => "Hasil radiologi berhasil disimpan ke SIMRS untuk {$noRawat} ({$tglPeriksa} {$jam})."];
+}
+
+/**
+ * Siklus Auto-Sync Fase 2: Tarik hasil baca PACS (order_table.status = 'FN' & report tidak kosong)
+ * dan kirim otomatis ke tabel hasil_radiologi.hasil (insert baru + update bila ada revisi/addendum).
+ */
+function pacsRunReportSyncCycle($koneksi, array $cfg = null, $dryRun = false) {
+    if ($cfg === null) {
+        $cfg = pacsGetConfig();
+    }
+
+    $statusReq    = strtoupper(trim((string)($cfg['report_status_filter'] ?? 'FN')));
+    if ($statusReq === '') $statusReq = 'FN';
+    $lookbackDays = max(1, (int)($cfg['report_lookback_days'] ?? 14));
+    $allowUpdate  = !empty($cfg['report_update_existing']);
+    $startDate    = date('Y-m-d', strtotime('-' . ($lookbackDays - 1) . ' days'));
+    $startYmd     = formatYmd($startDate);
+    $startYmdHis  = $startYmd . '000000';
+
+    $result = [
+        'ok'              => true,
+        'dry_run'         => (bool)$dryRun,
+        'status_filter'   => $statusReq,
+        'start_date'      => $startDate,
+        'checked'         => 0,
+        'inserted'        => 0,
+        'updated'         => 0,
+        'unchanged'       => 0,
+        'waiting_periksa' => 0,
+        'skipped_manual'  => 0,
+        'failed'          => 0,
+        'items'           => [],
+        'errors'          => [],
+    ];
+
+    $sql = "SELECT id, no_rawat, accessionnumber, `procedure`, procedurename, status, report,
+                   effectivedate, approvedate, approvetime, approver
+            FROM order_table
+            WHERE UPPER(TRIM(status)) = ?
+              AND report IS NOT NULL
+              AND TRIM(report) <> ''
+              AND no_rawat IS NOT NULL
+              AND TRIM(no_rawat) <> ''
+              AND (
+                  (approvedate IS NOT NULL AND TRIM(approvedate) <> '' AND LEFT(approvedate, 8) >= ?)
+                  OR (effectivedate IS NOT NULL AND TRIM(effectivedate) <> '' AND effectivedate >= ?)
+                  OR ((approvedate IS NULL OR TRIM(approvedate) = '') AND (effectivedate IS NULL OR TRIM(effectivedate) = ''))
+              )
+            ORDER BY id ASC
+            LIMIT 300";
+
+    $stmt = mysqli_prepare($koneksi, $sql);
+    if (!$stmt) {
+        $result['ok'] = false;
+        $result['errors'][] = 'Prepare query sync hasil gagal: ' . mysqli_error($koneksi);
+        return $result;
+    }
+    mysqli_stmt_bind_param($stmt, 'sss', $statusReq, $startYmd, $startYmdHis);
+    if (!mysqli_stmt_execute($stmt)) {
+        $err = mysqli_stmt_error($stmt);
+        mysqli_stmt_close($stmt);
+        $result['ok'] = false;
+        $result['errors'][] = 'Execute query sync hasil gagal: ' . $err;
+        return $result;
+    }
+
+    $res = mysqli_stmt_get_result($stmt);
+    $candidates = [];
+    if ($res) {
+        while ($row = mysqli_fetch_assoc($res)) {
+            $candidates[] = $row;
+        }
+    }
+    mysqli_stmt_close($stmt);
+
+    $result['checked'] = count($candidates);
+    if (empty($candidates)) {
+        return $result;
+    }
+
+    // Kelompokkan berdasarkan kunci (no_rawat, tgl_periksa, jam) agar multi-item di jam sama tidak saling menimpa
+    $grouped = [];
+    foreach ($candidates as $ot) {
+        $key = pacsResolvePeriksaKey($koneksi, $ot);
+        if (!$key) {
+            $result['waiting_periksa']++;
+            continue;
+        }
+        $gk = $key['no_rawat'] . '|' . $key['tgl_periksa'] . '|' . $key['jam'];
+        if (!isset($grouped[$gk])) {
+            $grouped[$gk] = [
+                'key'  => $key,
+                'rows' => [],
+            ];
+        }
+        $grouped[$gk]['rows'][] = $ot;
+    }
+
+    foreach ($grouped as $grp) {
+        $apply = pacsApplyReportToHasilRadiologi($koneksi, $grp['key'], $grp['rows'], false, $allowUpdate, $dryRun);
+        if (empty($apply['ok'])) {
+            $result['failed']++;
+            $errMsg = "{$grp['key']['no_rawat']} ({$grp['key']['tgl_periksa']} {$grp['key']['jam']}): " . ($apply['msg'] ?? 'error');
+            $result['errors'][] = $errMsg;
+            pacsLog("REPORT_ERR {$errMsg}");
+            continue;
+        }
+
+        $act = $apply['action'] ?? '';
+        if ($act === 'inserted') {
+            $result['inserted']++;
+            $result['items'][] = [
+                'action'      => 'inserted',
+                'no_rawat'    => $grp['key']['no_rawat'],
+                'tgl_periksa' => $grp['key']['tgl_periksa'],
+                'jam'         => $grp['key']['jam'],
+            ];
+        } elseif ($act === 'updated') {
+            $result['updated']++;
+            $result['items'][] = [
+                'action'      => 'updated',
+                'no_rawat'    => $grp['key']['no_rawat'],
+                'tgl_periksa' => $grp['key']['tgl_periksa'],
+                'jam'         => $grp['key']['jam'],
+            ];
+        } elseif ($act === 'skipped_manual') {
+            $result['skipped_manual']++;
+        } else {
+            $result['unchanged']++;
         }
     }
 

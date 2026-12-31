@@ -55,16 +55,20 @@ $db = null;
 do {
     $cfg = pacsGetConfig();
     $interval = (int)$cfg['interval_seconds'];
+    $orderEnabled  = !empty($cfg['enabled']);
+    $reportEnabled = !empty($cfg['report_sync_enabled']);
 
-    if (!$cfg['enabled'] && !$dryRun) {
+    if (!$orderEnabled && !$reportEnabled && !$dryRun) {
         pacsWriteHeartbeat([
-            'mode'      => $modeLabel,
-            'enabled'   => false,
-            'last_sent' => 0,
-            'status'    => 'paused',
+            'mode'                => $modeLabel,
+            'enabled'             => false,
+            'report_sync_enabled' => false,
+            'last_sent'           => 0,
+            'last_report_saved'   => 0,
+            'status'              => 'paused',
         ]);
         if (!$modeDaemon) {
-            fwrite(STDOUT, '[' . date('Y-m-d H:i:s') . "] Auto-sync sedang NONAKTIF (enabled=false di pacs_sync_config.php).\n");
+            fwrite(STDOUT, '[' . date('Y-m-d H:i:s') . "] Auto-sync Order & Hasil sedang NONAKTIF di pacs_sync_config.php.\n");
             break;
         }
         sleep($interval);
@@ -80,10 +84,12 @@ do {
     if (!$db) {
         pacsLog("DB ERROR: Gagal terhubung ke database SIMRS.");
         pacsWriteHeartbeat([
-            'mode'      => $modeLabel,
-            'enabled'   => true,
-            'last_sent' => 0,
-            'status'    => 'db_error',
+            'mode'                => $modeLabel,
+            'enabled'             => $orderEnabled,
+            'report_sync_enabled' => $reportEnabled,
+            'last_sent'           => 0,
+            'last_report_saved'   => 0,
+            'status'              => 'db_error',
         ]);
         if (!$modeDaemon) {
             fwrite(STDERR, '[' . date('Y-m-d H:i:s') . "] Gagal terhubung ke database SIMRS.\n");
@@ -93,23 +99,52 @@ do {
         continue;
     }
 
-    $res = pacsRunAutoSyncCycle($db, $cfg, $dryRun);
+    // Fase 1: Kirim Order baru SIMRS (permintaan_radiologi) -> PACS (order_table)
+    if ($orderEnabled || $dryRun) {
+        $res = pacsRunAutoSyncCycle($db, $cfg, $dryRun);
+    } else {
+        $res = [
+            'ok' => true, 'start_date' => '-', 'end_date' => '-', 'trigger_mode' => $cfg['trigger_mode'],
+            'checked' => 0, 'sent' => 0, 'duplicate' => 0, 'failed' => 0,
+        ];
+    }
+
+    // Fase 2: Tarik Hasil Baca PACS (order_table status=FN & report) -> SIMRS (hasil_radiologi.hasil)
+    if ($reportEnabled || $dryRun) {
+        $rep = pacsRunReportSyncCycle($db, $cfg, $dryRun);
+    } else {
+        $rep = [
+            'ok' => true, 'status_filter' => $cfg['report_status_filter'], 'start_date' => '-',
+            'checked' => 0, 'inserted' => 0, 'updated' => 0, 'unchanged' => 0,
+            'waiting_periksa' => 0, 'skipped_manual' => 0, 'failed' => 0,
+        ];
+    }
+
+    $repSaved = (int)$rep['inserted'] + (int)$rep['updated'];
+    $allOk = !empty($res['ok']) && !empty($rep['ok']);
 
     pacsWriteHeartbeat([
-        'mode'         => $modeLabel,
-        'enabled'      => true,
-        'trigger_mode' => $cfg['trigger_mode'],
-        'last_checked' => $res['checked'],
-        'last_sent'    => $res['sent'],
-        'last_failed'  => $res['failed'],
-        'status'       => $res['ok'] ? 'ok' : 'error',
+        'mode'                => $modeLabel,
+        'enabled'             => $orderEnabled,
+        'report_sync_enabled' => $reportEnabled,
+        'trigger_mode'        => $cfg['trigger_mode'],
+        'last_checked'        => $res['checked'],
+        'last_sent'           => $res['sent'],
+        'last_failed'         => $res['failed'],
+        'last_report_checked' => $rep['checked'],
+        'last_report_saved'   => $repSaved,
+        'last_report_waiting' => $rep['waiting_periksa'],
+        'last_report_failed'  => $rep['failed'],
+        'status'              => $allOk ? 'ok' : 'error',
     ]);
 
     if (!$modeDaemon) {
         $tag = $dryRun ? '[DRY-RUN] ' : '';
-        $summary = "{$tag}range={$res['start_date']}..{$res['end_date']} mode={$res['trigger_mode']} checked={$res['checked']} sent={$res['sent']} dup={$res['duplicate']} failed={$res['failed']}";
+        $orderSum = "ORDER[range={$res['start_date']}..{$res['end_date']} mode={$res['trigger_mode']} checked={$res['checked']} sent={$res['sent']} dup={$res['duplicate']} failed={$res['failed']}]";
+        $repSum   = "REPORT[status={$rep['status_filter']} since={$rep['start_date']} checked={$rep['checked']} ins={$rep['inserted']} upd={$rep['updated']} same={$rep['unchanged']} wait_periksa={$rep['waiting_periksa']} skip_manual={$rep['skipped_manual']} failed={$rep['failed']}]";
+        $summary  = "{$tag}{$orderSum} | {$repSum}";
         fwrite(STDOUT, '[' . date('Y-m-d H:i:s') . "] {$summary}\n");
-        if ($res['sent'] > 0 || $res['failed'] > 0) {
+        if ($res['sent'] > 0 || $res['failed'] > 0 || $repSaved > 0 || $rep['failed'] > 0) {
             pacsLog("ONCE {$summary}");
         }
         break;

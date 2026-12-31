@@ -17,20 +17,14 @@ Agar kode PHP dapat langsung berjalan di Windows (Dev) maupun Ubuntu (Live) tanp
 
 ---
 
-## 2. Prasyarat di Server Ubuntu
+## 2. Prasyarat di Server Ubuntu (XAMPP / LAMPP `/opt/lampp`)
 
-Jalankan perintah berikut di terminal Ubuntu untuk memastikan PHP CLI & ekstensi yang diperlukan sudah tersedia:
-
-```bash
-php -v
-php -m | grep -iE 'mysqli|mbstring|json'
-```
-
-Jika `mysqli` atau `mbstring` belum terpasang:
+Karena server Ubuntu menggunakan **XAMPP for Linux (`/opt/lampp`)**, gunakan binary PHP bawaan XAMPP (`/opt/lampp/bin/php`) dan cek user Apache XAMPP (umumnya `daemon`):
 
 ```bash
-sudo apt update
-sudo apt install -y php-cli php-mysqli php-mbstring
+/opt/lampp/bin/php -v
+/opt/lampp/bin/php -m | grep -iE 'mysqli|mbstring|json'
+ps aux | grep httpd | head -n 5
 ```
 
 Pastikan zona waktu server Ubuntu sudah **WIB (`Asia/Jakarta`)**:
@@ -45,7 +39,7 @@ sudo timedatectl set-timezone Asia/Jakarta
 
 ## 3. Penempatan File & Izin Folder (`Permissions`)
 
-Misalkan folder aplikasi berada di `/var/www/html/rsudpringsewu`:
+Folder aplikasi berada di `/opt/lampp/htdocs/rsudpringsewu`:
 
 1. Pastikan file-file berikut berada di folder yang sama:
    - `koneksi.php` (sesuaikan kredensial DB produksi jika berbeda dari Dev)
@@ -54,19 +48,21 @@ Misalkan folder aplikasi berada di `/var/www/html/rsudpringsewu`:
    - `pacs_auto_sync.php`
    - `pacs_sync_config.php`
 2. Periksa **case-sensitivity** nama file & nama tabel MySQL (Linux membedakan huruf besar dan kecil: `Koneksi.php` ≠ `koneksi.php`).
-3. Buat folder log & atur izin tulis agar dapat ditulis oleh user service (`www-data`):
+3. Buat folder log & atur izin tulis agar dapat ditulis oleh user Apache XAMPP (`daemon`, atau `chmod 777` bila user berbeda):
 
 ```bash
-sudo mkdir -p /var/www/html/rsudpringsewu/logs
-sudo chown -R www-data:www-data /var/www/html/rsudpringsewu/logs
-sudo chmod -R 775 /var/www/html/rsudpringsewu/logs
+sudo mkdir -p /opt/lampp/htdocs/rsudpringsewu/logs
+sudo chown -R daemon:daemon /opt/lampp/htdocs/rsudpringsewu/logs
+sudo chmod -R 775 /opt/lampp/htdocs/rsudpringsewu/logs
+sudo chown daemon:daemon /opt/lampp/htdocs/rsudpringsewu/pacs_sync_config.php
+sudo chmod 664 /opt/lampp/htdocs/rsudpringsewu/pacs_sync_config.php
 ```
 
 4. Uji coba manual 1 kali terlebih dahulu sebelum diaktifkan sebagai service:
 
 ```bash
-sudo -u www-data /usr/bin/php /var/www/html/rsudpringsewu/pacs_auto_sync.php --once
-cat /var/www/html/rsudpringsewu/logs/pacs_auto_sync.log | tail -n 20
+sudo -u daemon /opt/lampp/bin/php /opt/lampp/htdocs/rsudpringsewu/pacs_auto_sync.php --once
+cat /opt/lampp/htdocs/rsudpringsewu/logs/pacs_auto_sync.log | tail -n 20
 ```
 
 ---
@@ -83,24 +79,24 @@ Kelebihan: otomatis menyala saat server *reboot*, otomatis *restart* jika proses
 sudo nano /etc/systemd/system/pacs-auto-sync.service
 ```
 
-2. Isi dengan konfigurasi berikut (sesuaikan path jika berbeda):
+2. Isi dengan konfigurasi berikut:
 
 ```ini
 [Unit]
 Description=RSUD Pringsewu Auto Sync Permintaan Radiologi ke PACS (order_table)
-After=network-online.target mysql.service mariadb.service
+After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-User=www-data
-Group=www-data
-WorkingDirectory=/var/www/html/rsudpringsewu
-ExecStart=/usr/bin/php /var/www/html/rsudpringsewu/pacs_auto_sync.php --daemon
+User=daemon
+Group=daemon
+WorkingDirectory=/opt/lampp/htdocs/rsudpringsewu
+ExecStart=/opt/lampp/bin/php /opt/lampp/htdocs/rsudpringsewu/pacs_auto_sync.php --daemon
 Restart=always
 RestartSec=10
-StandardOutput=append:/var/www/html/rsudpringsewu/logs/pacs_systemd.log
-StandardError=append:/var/www/html/rsudpringsewu/logs/pacs_systemd_err.log
+StandardOutput=append:/opt/lampp/htdocs/rsudpringsewu/logs/pacs_systemd.log
+StandardError=append:/opt/lampp/htdocs/rsudpringsewu/logs/pacs_systemd_err.log
 
 [Install]
 WantedBy=multi-user.target
@@ -127,7 +123,7 @@ sudo systemctl restart pacs-auto-sync
 sudo systemctl stop pacs-auto-sync
 
 # Lihat log realtime
-tail -f /var/www/html/rsudpringsewu/logs/pacs_auto_sync.log
+tail -f /opt/lampp/htdocs/rsudpringsewu/logs/pacs_auto_sync.log
 ```
 
 ---
@@ -136,22 +132,22 @@ tail -f /var/www/html/rsudpringsewu/logs/pacs_auto_sync.log
 
 Cocok jika tidak perlu jeda di bawah 1 menit dan tidak ingin mengelola daemon `systemd`.
 
-1. Edit crontab milik user `www-data`:
+1. Edit crontab milik user `daemon` (atau `root`):
 
 ```bash
-sudo crontab -u www-data -e
+sudo crontab -u daemon -e
 ```
 
 2. Tambahkan baris berikut di bagian paling bawah:
 
 ```cron
-* * * * * /usr/bin/php /var/www/html/rsudpringsewu/pacs_auto_sync.php --once >> /var/www/html/rsudpringsewu/logs/pacs_cron.log 2>&1
+* * * * * /opt/lampp/bin/php /opt/lampp/htdocs/rsudpringsewu/pacs_auto_sync.php --once >> /opt/lampp/htdocs/rsudpringsewu/logs/pacs_cron.log 2>&1
 ```
 
 3. Verifikasi crontab sudah tersimpan:
 
 ```bash
-sudo crontab -u www-data -l
+sudo crontab -u daemon -l
 ```
 
 ---
@@ -170,7 +166,7 @@ Sebelum mengaktifkan worker di Server Live Ubuntu, pastikan 5 hal berikut:
    - Buat file `/etc/logrotate.d/pacs-auto-sync` agar file log otomatis dipotong setiap minggu:
 
 ```text
-/var/www/html/rsudpringsewu/logs/pacs_*.log {
+/opt/lampp/htdocs/rsudpringsewu/logs/pacs_*.log {
     weekly
     rotate 8
     compress

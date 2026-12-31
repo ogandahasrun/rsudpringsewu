@@ -139,28 +139,54 @@ if (isset($_REQUEST['ajax'])) {
         exit;
     }
 
-    // 6. Simpan pengaturan Auto-Sync PACS
+    // 6. Simpan pengaturan Auto-Sync PACS (Order + Hasil Radiologi)
     if ($ajax === 'autosync_save' && $_SERVER['REQUEST_METHOD'] === 'POST') {
         $ok = pacsSaveConfig([
-            'enabled'          => !empty($_POST['enabled']),
-            'trigger_mode'     => $_POST['trigger_mode'] ?? 'permintaan',
-            'interval_seconds' => isset($_POST['interval_seconds']) ? (int)$_POST['interval_seconds'] : 15,
-            'lookback_days'    => isset($_POST['lookback_days']) ? (int)$_POST['lookback_days'] : 1,
-            'cutoff_date'      => $_POST['cutoff_date'] ?? date('Y-m-d'),
+            'enabled'                => !empty($_POST['enabled']),
+            'trigger_mode'           => $_POST['trigger_mode'] ?? 'permintaan',
+            'interval_seconds'       => isset($_POST['interval_seconds']) ? (int)$_POST['interval_seconds'] : 15,
+            'lookback_days'          => isset($_POST['lookback_days']) ? (int)$_POST['lookback_days'] : 1,
+            'cutoff_date'            => $_POST['cutoff_date'] ?? date('Y-m-d'),
+            'report_sync_enabled'    => isset($_POST['report_sync_enabled']) ? !empty($_POST['report_sync_enabled']) : true,
+            'report_status_filter'   => 'FN',
+            'report_lookback_days'   => isset($_POST['report_lookback_days']) ? (int)$_POST['report_lookback_days'] : 14,
+            'report_update_existing' => isset($_POST['report_update_existing']) ? !empty($_POST['report_update_existing']) : true,
         ]);
         echo json_encode([
             'ok'  => $ok,
-            'msg' => $ok ? 'Pengaturan Auto-Sync berhasil disimpan.' : 'Gagal menyimpan pacs_sync_config.php (cek izin tulis).',
+            'msg' => $ok ? 'Pengaturan Auto-Sync (Order & Hasil Radiologi) berhasil disimpan.' : 'Gagal menyimpan pacs_sync_config.php (cek izin tulis).',
             'cfg' => pacsGetConfig(),
         ]);
         exit;
     }
 
-    // 7. Jalankan 1 siklus Auto-Sync sekarang (manual trigger dari web)
+    // 7. Jalankan 1 siklus Auto-Sync sekarang (Order -> PACS + Hasil FN -> hasil_radiologi)
     if ($ajax === 'autosync_run_now' && $_SERVER['REQUEST_METHOD'] === 'POST') {
         $cfg = pacsGetConfig();
         $res = pacsRunAutoSyncCycle($koneksi, $cfg, false);
-        pacsLog("WEB_SYNC range={$res['start_date']}..{$res['end_date']} mode={$res['trigger_mode']} checked={$res['checked']} sent={$res['sent']} dup={$res['duplicate']} failed={$res['failed']}");
+        $rep = pacsRunReportSyncCycle($koneksi, $cfg, false);
+        pacsLog(
+            "WEB_SYNC ORDER[range={$res['start_date']}..{$res['end_date']} checked={$res['checked']} sent={$res['sent']} failed={$res['failed']}]"
+            . " | REPORT[status={$rep['status_filter']} checked={$rep['checked']} ins={$rep['inserted']} upd={$rep['updated']} wait={$rep['waiting_periksa']} skip_manual={$rep['skipped_manual']} failed={$rep['failed']}]"
+        );
+        echo json_encode([
+            'ok'     => !empty($res['ok']) && !empty($rep['ok']),
+            'order'  => $res,
+            'report' => $rep,
+            // Kompatibilitas field lama
+            'checked' => $res['checked'],
+            'sent'    => $res['sent'],
+            'failed'  => $res['failed'] + $rep['failed'],
+            'errors'  => array_merge($res['errors'] ?? [], $rep['errors'] ?? []),
+        ]);
+        exit;
+    }
+
+    // 8. Tarik / Sync 1 hasil baca (status FN) dari order_table -> hasil_radiologi secara manual
+    if ($ajax === 'sync_report_satu' && $_SERVER['REQUEST_METHOD'] === 'POST') {
+        $id = isset($_POST['id']) ? (int)$_POST['id'] : 0;
+        $force = !empty($_POST['force']);
+        $res = pacsSyncSingleOrderReport($koneksi, $id, $force);
         echo json_encode($res);
         exit;
     }
@@ -250,7 +276,22 @@ $sql_list = "SELECT
                 ot.status AS pacs_status,
                 ot.modality AS pacs_modality,
                 ot.approver AS pacs_approver,
-                mmr.modality AS mapped_modality
+                ot.url AS pacs_url,
+                ot.publicurl AS pacs_publicurl,
+                ot.report AS pacs_report,
+                (
+                    SELECT COUNT(*)
+                    FROM periksa_radiologi per
+                    WHERE per.no_rawat = pr.no_rawat AND per.kd_jenis_prw = ppr.kd_jenis_prw
+                ) AS has_periksa_simrs,
+                (
+                    SELECT COUNT(*)
+                    FROM periksa_radiologi per
+                    INNER JOIN hasil_radiologi hr
+                        ON hr.no_rawat = per.no_rawat AND hr.tgl_periksa = per.tgl_periksa AND hr.jam = per.jam
+                    WHERE per.no_rawat = pr.no_rawat AND per.kd_jenis_prw = ppr.kd_jenis_prw
+                      AND TRIM(hr.hasil) <> ''
+                ) AS has_hasil_simrs
             FROM permintaan_radiologi pr
             INNER JOIN permintaan_pemeriksaan_radiologi ppr ON pr.noorder = ppr.noorder
             INNER JOIN jns_perawatan_radiologi jpr ON ppr.kd_jenis_prw = jpr.kd_jenis_prw
@@ -309,7 +350,21 @@ if ($keyword !== '') {
     $ot_types .= 'sssss';
 }
 
-$sql_ot = "SELECT * FROM order_table WHERE " . implode(' AND ', $ot_where) . " ORDER BY id DESC LIMIT 500";
+$sql_ot = "SELECT ot.*,
+               (
+                   SELECT COUNT(*)
+                   FROM periksa_radiologi per
+                   WHERE per.no_rawat = ot.no_rawat AND per.kd_jenis_prw = ot.`procedure`
+               ) AS has_periksa_simrs,
+               (
+                   SELECT COUNT(*)
+                   FROM periksa_radiologi per
+                   INNER JOIN hasil_radiologi hr
+                       ON hr.no_rawat = per.no_rawat AND hr.tgl_periksa = per.tgl_periksa AND hr.jam = per.jam
+                   WHERE per.no_rawat = ot.no_rawat AND per.kd_jenis_prw = ot.`procedure`
+                     AND TRIM(hr.hasil) <> ''
+               ) AS has_hasil_simrs
+           FROM order_table ot WHERE " . implode(' AND ', $ot_where) . " ORDER BY ot.id DESC LIMIT 500";
 $order_table_rows = [];
 $stmt_ot = mysqli_prepare($koneksi, $sql_ot);
 if ($stmt_ot) {
@@ -546,6 +601,9 @@ if ($res_mod = @mysqli_query($koneksi, "SELECT DISTINCT UPPER(TRIM(modality)) AS
         .badge-vip { background: #f3e8ff; color: #7e22ce; }
         .badge-nw { background: #dcfce7; color: #15803d; }
         .badge-ap { background: #e0e7ff; color: #3730a3; }
+        .badge-fn { background: #0d9488; color: #ffffff; }
+        .badge-synced { background: #dcfce7; color: #166534; border: 1px solid #86efac; }
+        .badge-wait { background: #fef9c3; color: #854d0e; border: 1px solid #fde047; }
         .badge-pending { background: #ffedd5; color: #c2410c; }
 
         .select-modality {
@@ -682,6 +740,161 @@ if ($res_mod = @mysqli_query($koneksi, "SELECT DISTINCT UPPER(TRIM(modality)) AS
             overflow-y: auto;
             white-space: pre-wrap;
         }
+
+        /* Pop-up Split-Screen Viewer Gambar PACS + Hasil Baca (Expertise) */
+        .viewer-overlay {
+            display: none;
+            position: fixed;
+            inset: 0;
+            background: rgba(2, 6, 23, 0.82);
+            z-index: 2500;
+            align-items: center;
+            justify-content: center;
+            padding: 12px;
+        }
+        .viewer-overlay.show { display: flex; }
+        .viewer-shell {
+            width: 97vw;
+            height: 94vh;
+            background: #0f172a;
+            border-radius: 12px;
+            overflow: hidden;
+            display: flex;
+            flex-direction: column;
+            box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+            border: 1px solid #334155;
+        }
+        .viewer-header {
+            background: #1e293b;
+            color: #f8fafc;
+            padding: 10px 16px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            flex-wrap: wrap;
+            border-bottom: 1px solid #334155;
+        }
+        .viewer-title-wrap { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }
+        .viewer-title { font-size: 14.5px; font-weight: 700; color: #fff; }
+        .viewer-sub { font-size: 12px; color: #cbd5e1; }
+        .viewer-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+        .vbtn {
+            border: 1px solid #475569;
+            background: #334155;
+            color: #f8fafc;
+            padding: 6px 11px;
+            border-radius: 7px;
+            font-size: 12px;
+            font-weight: 600;
+            cursor: pointer;
+            text-decoration: none;
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+        }
+        .vbtn:hover { background: #475569; }
+        .vbtn-primary { background: #0284c7; border-color: #0284c7; }
+        .vbtn-primary:hover { background: #0369a1; }
+        .vbtn-close { background: #dc2626; border-color: #dc2626; }
+        .vbtn-close:hover { background: #b91c1c; }
+        .viewer-body {
+            flex: 1;
+            min-height: 0;
+            display: flex;
+            overflow: hidden;
+        }
+        .viewer-pane-img {
+            flex: 1;
+            min-width: 0;
+            background: #020617;
+            position: relative;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        .viewer-pane-img iframe {
+            width: 100%;
+            height: 100%;
+            border: none;
+            background: #000;
+        }
+        .viewer-pane-empty {
+            color: #94a3b8;
+            text-align: center;
+            padding: 24px;
+            font-size: 13.5px;
+        }
+        .viewer-pane-exp {
+            width: 390px;
+            max-width: 42%;
+            background: #ffffff;
+            color: #0f172a;
+            border-left: 2px solid #334155;
+            display: flex;
+            flex-direction: column;
+            min-height: 0;
+        }
+        .viewer-pane-exp.hidden { display: none; }
+        .exp-head {
+            background: #f1f5f9;
+            padding: 12px 15px;
+            border-bottom: 1px solid #cbd5e1;
+        }
+        .exp-head h4 { margin: 0; font-size: 14px; color: #0f172a; }
+        .exp-meta {
+            margin-top: 6px;
+            font-size: 12px;
+            color: #334155;
+            line-height: 1.5;
+        }
+        .exp-content {
+            flex: 1;
+            overflow-y: auto;
+            padding: 14px 15px;
+            font-size: 13.5px;
+            line-height: 1.6;
+            color: #1e293b;
+        }
+        .exp-section-tag {
+            display: inline-block;
+            background: #e0f2fe;
+            color: #0369a1;
+            font-weight: 700;
+            font-size: 12px;
+            padding: 2px 8px;
+            border-radius: 5px;
+            margin: 8px 0 4px;
+        }
+        .exp-section-tag:first-child { margin-top: 0; }
+        .exp-text-block {
+            white-space: pre-wrap;
+            word-break: break-word;
+            margin-bottom: 6px;
+        }
+        .exp-empty {
+            background: #fefce8;
+            border: 1px solid #fde047;
+            color: #854d0e;
+            padding: 12px;
+            border-radius: 8px;
+            font-size: 12.5px;
+            line-height: 1.5;
+        }
+        .exp-foot {
+            padding: 10px 15px;
+            background: #f8fafc;
+            border-top: 1px solid #e2e8f0;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 8px;
+            flex-wrap: wrap;
+        }
+        @media (max-width: 900px) {
+            .viewer-body { flex-direction: column; }
+            .viewer-pane-exp { width: 100%; max-width: 100%; height: 42%; border-left: none; border-top: 2px solid #334155; }
+        }
     </style>
 </head>
 <body>
@@ -701,7 +914,10 @@ if ($res_mod = @mysqli_query($koneksi, "SELECT DISTINCT UPPER(TRIM(modality)) AS
                 <div class="autosync-pills">
                     <strong style="color:#0c4a6e;font-size:13.5px;">🤖 Auto-Sync PACS:</strong>
                     <span class="as-pill <?= $pacsCfg['enabled'] ? 'as-pill-on' : 'as-pill-off' ?>">
-                        <?= $pacsCfg['enabled'] ? '● AKTIF' : '○ NONAKTIF' ?>
+                        Order: <?= $pacsCfg['enabled'] ? '● AKTIF' : '○ NONAKTIF' ?>
+                    </span>
+                    <span class="as-pill <?= !empty($pacsCfg['report_sync_enabled']) ? 'as-pill-on' : 'as-pill-off' ?>">
+                        Hasil (FN → SIMRS): <?= !empty($pacsCfg['report_sync_enabled']) ? '● AKTIF' : '○ NONAKTIF' ?>
                     </span>
                     <span class="as-pill <?= $pacsDaemon['running'] ? 'as-pill-on' : 'as-pill-warn' ?>">
                         <?= $pacsDaemon['running']
@@ -709,7 +925,7 @@ if ($res_mod = @mysqli_query($koneksi, "SELECT DISTINCT UPPER(TRIM(modality)) AS
                             : '⚠️ Worker Background Belum Jalan' ?>
                     </span>
                     <span class="as-pill as-pill-info">
-                        Pemicu: <?= $pacsCfg['trigger_mode'] === 'sampel' ? 'Setelah Terima Sampel' : 'Langsung Saat Permintaan' ?>
+                        Pemicu Order: <?= $pacsCfg['trigger_mode'] === 'sampel' ? 'Setelah Terima Sampel' : 'Langsung Saat Permintaan' ?>
                     </span>
                     <span style="font-size:12px;color:#475569;">
                         Interval <?= (int)$pacsCfg['interval_seconds'] ?> dtk • Mulai <?= htmlspecialchars($pacsCfg['cutoff_date']) ?>
@@ -755,6 +971,24 @@ if ($res_mod = @mysqli_query($koneksi, "SELECT DISTINCT UPPER(TRIM(modality)) AS
                     <div class="form-group">
                         <label for="as_cutoff">Batas Tanggal Mulai (Cut-off)</label>
                         <input type="date" id="as_cutoff" value="<?= htmlspecialchars($pacsCfg['cutoff_date']) ?>">
+                    </div>
+                    <div class="form-group">
+                        <label for="as_report_enabled">Sync Hasil (FN → hasil_radiologi)</label>
+                        <select id="as_report_enabled">
+                            <option value="1" <?= !empty($pacsCfg['report_sync_enabled']) ? 'selected' : '' ?>>Aktif (Tarik Otomatis Status FN)</option>
+                            <option value="0" <?= empty($pacsCfg['report_sync_enabled']) ? 'selected' : '' ?>>Nonaktif</option>
+                        </select>
+                    </div>
+                    <div class="form-group">
+                        <label for="as_report_lookback">Rentang Cek Hasil (hari)</label>
+                        <input type="number" id="as_report_lookback" min="1" max="90" value="<?= (int)($pacsCfg['report_lookback_days'] ?? 14) ?>">
+                    </div>
+                    <div class="form-group">
+                        <label for="as_report_update">Update Jika Revisi PACS</label>
+                        <select id="as_report_update">
+                            <option value="1" <?= !empty($pacsCfg['report_update_existing']) ? 'selected' : '' ?>>Ya (Auto-Update Revisi)</option>
+                            <option value="0" <?= empty($pacsCfg['report_update_existing']) ? 'selected' : '' ?>>Tidak (Insert Baru Saja)</option>
+                        </select>
                     </div>
                     <div class="form-group">
                         <button type="button" class="btn btn-success" onclick="saveAutoSyncCfg()">💾 Simpan Pengaturan</button>
@@ -980,29 +1214,63 @@ if ($res_mod = @mysqli_query($koneksi, "SELECT DISTINCT UPPER(TRIM(modality)) AS
                             </td>
                             <td>
                                 <?php if ($is_sent): ?>
-                                    <span class="badge <?= strtoupper((string)$r['pacs_status']) === 'AP' ? 'badge-ap' : 'badge-nw' ?>">
+                                    <?php
+                                        $pst = strtoupper(trim((string)($r['pacs_status'] ?? '')));
+                                        $pBadge = ($pst === 'FN') ? 'badge-fn' : (($pst === 'AP') ? 'badge-ap' : 'badge-nw');
+                                    ?>
+                                    <span class="badge <?= $pBadge ?>">
                                         <?= htmlspecialchars($r['pacs_status'] ?: 'NW') ?> (ID #<?= (int)$r['pacs_id'] ?>)
                                     </span>
                                     <div style="font-size:11px; color:#475569; margin-top:3px;">Acc: <?= htmlspecialchars($r['pacs_accession']) ?></div>
+                                    <?php if ($pst === 'FN' && trim((string)($r['pacs_report'] ?? '')) !== ''): ?>
+                                        <div style="margin-top:3px;">
+                                            <?php if (!empty($r['has_hasil_simrs'])): ?>
+                                                <span class="badge badge-synced">✅ Masuk hasil_radiologi</span>
+                                            <?php elseif (empty($r['has_periksa_simrs'])): ?>
+                                                <span class="badge badge-wait" title="Menunggu petugas input tindakan di periksa_radiologi Khanza">⏳ Tunggu Input Periksa</span>
+                                            <?php else: ?>
+                                                <span class="badge badge-pending">📥 Siap Sync ke SIMRS</span>
+                                            <?php endif; ?>
+                                        </div>
+                                    <?php endif; ?>
                                 <?php else: ?>
                                     <span class="badge badge-pending">Belum Dikirim</span>
                                 <?php endif; ?>
                             </td>
                             <td style="text-align:center; white-space:nowrap;">
-                                <button type="button" class="btn btn-outline btn-sm"
-                                        onclick="previewOrder(this)"
-                                        title="Lihat detail field yang akan dikirim">
-                                    👁️ Preview
-                                </button>
                                 <?php if (!$is_sent): ?>
+                                    <button type="button" class="btn btn-outline btn-sm"
+                                            onclick="previewOrder(this)"
+                                            title="Lihat detail field yang akan dikirim">
+                                        👁️ Preview
+                                    </button>
                                     <button type="button" class="btn btn-success btn-sm"
                                             onclick="kirimSatu(this)">
                                         🚀 Kirim
                                     </button>
                                 <?php else: ?>
+                                    <?php
+                                        $img_url = trim((string)($r['pacs_url'] ?? ''));
+                                        $has_rep = trim((string)($r['pacs_report'] ?? '')) !== '';
+                                    ?>
+                                    <?php if ($img_url !== '' || $has_rep): ?>
+                                        <button type="button"
+                                                class="btn btn-success btn-sm"
+                                                onclick="bukaViewerPacs(<?= (int)$r['pacs_id'] ?>)"
+                                                title="Buka gambar radiologi & hasil baca (expertise) dalam pop-up">
+                                            <?= $has_rep ? '🖼️ Gambar & Hasil' : '🖼️ Gambar' ?>
+                                        </button>
+                                    <?php else: ?>
+                                        <button type="button" class="btn btn-outline btn-sm"
+                                                disabled style="opacity:0.55; cursor:not-allowed;"
+                                                title="Menunggu gambar/URL dari PACS">
+                                            🖼️ Belum Ada
+                                        </button>
+                                    <?php endif; ?>
                                     <button type="button" class="btn btn-primary btn-sm"
-                                            onclick="lihatOrderTable(<?= (int)$r['pacs_id'] ?>)">
-                                        📄 Order
+                                            onclick="lihatOrderTable(<?= (int)$r['pacs_id'] ?>)"
+                                            title="Lihat 42 field aktual di order_table">
+                                        📄 Detail PACS
                                     </button>
                                 <?php endif; ?>
                             </td>
@@ -1038,9 +1306,24 @@ if ($res_mod = @mysqli_query($koneksi, "SELECT DISTINCT UPPER(TRIM(modality)) AS
                         <tr>
                             <td><strong>#<?= (int)$ot['id'] ?></strong></td>
                             <td>
-                                <span class="badge <?= strtoupper((string)$ot['status']) === 'AP' ? 'badge-ap' : 'badge-nw' ?>">
+                                <?php
+                                    $otSt = strtoupper(trim((string)($ot['status'] ?? '')));
+                                    $otBadge = ($otSt === 'FN') ? 'badge-fn' : (($otSt === 'AP') ? 'badge-ap' : 'badge-nw');
+                                ?>
+                                <span class="badge <?= $otBadge ?>">
                                     <?= htmlspecialchars($ot['status'] ?: '-') ?>
                                 </span>
+                                <?php if ($otSt === 'FN' && trim((string)($ot['report'] ?? '')) !== ''): ?>
+                                    <div style="margin-top:4px;">
+                                        <?php if (!empty($ot['has_hasil_simrs'])): ?>
+                                            <span class="badge badge-synced">✅ Masuk SIMRS</span>
+                                        <?php elseif (empty($ot['has_periksa_simrs'])): ?>
+                                            <span class="badge badge-wait">⏳ Tunggu Periksa</span>
+                                        <?php else: ?>
+                                            <span class="badge badge-pending">📥 Siap Sync</span>
+                                        <?php endif; ?>
+                                    </div>
+                                <?php endif; ?>
                             </td>
                             <td style="font-family:monospace; font-weight:700;"><?= htmlspecialchars($ot['accessionnumber']) ?></td>
                             <td>
@@ -1076,6 +1359,18 @@ if ($res_mod = @mysqli_query($koneksi, "SELECT DISTINCT UPPER(TRIM(modality)) AS
                                 <?php endif; ?>
                             </td>
                             <td style="text-align:center; white-space:nowrap;">
+                                <?php
+                                    $ot_has_url = !empty(trim((string)($ot['url'] ?? '')));
+                                    $ot_has_rep = !empty(trim((string)($ot['report'] ?? '')));
+                                ?>
+                                <?php if ($ot_has_url || $ot_has_rep): ?>
+                                    <button type="button"
+                                            class="btn btn-success btn-sm"
+                                            onclick="bukaViewerPacs(<?= (int)$ot['id'] ?>)"
+                                            title="Buka gambar radiologi & hasil baca (expertise) dalam pop-up">
+                                        <?= $ot_has_rep ? '🖼️ Gambar & Hasil' : '🖼️ Gambar' ?>
+                                    </button>
+                                <?php endif; ?>
                                 <button type="button" class="btn btn-outline btn-sm" onclick="lihatOrderTable(<?= (int)$ot['id'] ?>)">👁️ 42 Field</button>
                                 <button type="button" class="btn btn-danger btn-sm" onclick="hapusOrder(<?= (int)$ot['id'] ?>, '<?= htmlspecialchars($ot['accessionnumber'], ENT_QUOTES) ?>')">🗑️</button>
                             </td>
@@ -1101,6 +1396,37 @@ if ($res_mod = @mysqli_query($koneksi, "SELECT DISTINCT UPPER(TRIM(modality)) AS
         </div>
         <div class="modal-footer" id="modalFooter">
             <button type="button" class="btn btn-secondary" onclick="closeModal()">Tutup</button>
+        </div>
+    </div>
+</div>
+
+<!-- Pop-up Split-Screen Viewer Gambar PACS + Hasil Baca Radiologi (Expertise) -->
+<div class="viewer-overlay" id="pacsViewerModal">
+    <div class="viewer-shell">
+        <div class="viewer-header">
+            <div class="viewer-title-wrap">
+                <span class="viewer-title" id="pvTitle">🖼️ Viewer Radiologi PACS</span>
+                <span class="viewer-sub" id="pvSub">Memuat data...</span>
+            </div>
+            <div class="viewer-actions">
+                <button type="button" class="vbtn" id="pvBtnCopy" onclick="salinExpertise()" style="display:none;">📋 Salin Hasil Baca</button>
+                <button type="button" class="vbtn" id="pvBtnToggleExp" onclick="toggleExpertisePanel()">◧ Sembunyikan Hasil</button>
+                <a href="#" target="_blank" rel="noopener noreferrer" class="vbtn vbtn-primary" id="pvBtnNewTab" style="display:none;">↗️ Tab Baru</a>
+                <button type="button" class="vbtn vbtn-close" onclick="tutupViewerPacs()">✕ Tutup</button>
+            </div>
+        </div>
+        <div class="viewer-body">
+            <div class="viewer-pane-img" id="pvImgPane">
+                <div class="viewer-pane-empty">⏳ Memuat viewer gambar PACS...</div>
+            </div>
+            <div class="viewer-pane-exp" id="pvExpPane">
+                <div class="exp-head">
+                    <h4>📝 Hasil Baca Radiologi (Expertise)</h4>
+                    <div class="exp-meta" id="pvExpMeta">Memuat...</div>
+                </div>
+                <div class="exp-content" id="pvExpContent">Memuat hasil baca...</div>
+                <div class="exp-foot" id="pvExpFoot"></div>
+            </div>
         </div>
     </div>
 </div>
@@ -1370,7 +1696,10 @@ function saveAutoSyncCfg() {
         trigger_mode: document.getElementById('as_trigger').value,
         interval_seconds: document.getElementById('as_interval').value,
         lookback_days: document.getElementById('as_lookback').value,
-        cutoff_date: document.getElementById('as_cutoff').value
+        cutoff_date: document.getElementById('as_cutoff').value,
+        report_sync_enabled: document.getElementById('as_report_enabled').value,
+        report_lookback_days: document.getElementById('as_report_lookback').value,
+        report_update_existing: document.getElementById('as_report_update').value
     });
     fetch('kirim_ke_pacs.php', { method: 'POST', body })
         .then(r => r.json())
@@ -1393,8 +1722,12 @@ function runAutoSyncNow() {
         .then(r => r.json())
         .then(res => {
             if (res.ok) {
-                showToast(`✅ Sync selesai! Diperiksa: ${res.checked}, Terkirim baru: ${res.sent}, Gagal: ${res.failed}`, res.failed > 0);
-                setTimeout(() => location.reload(), 1000);
+                const o = res.order || {};
+                const rp = res.report || {};
+                const msg = `✅ Sync selesai! Order terkirim: ${o.sent || 0} | Hasil FN masuk: ${rp.inserted || 0}, update: ${rp.updated || 0}`
+                    + ((rp.waiting_periksa || 0) > 0 ? ` (tunggu periksa: ${rp.waiting_periksa})` : '');
+                showToast(msg, (res.failed || 0) > 0);
+                setTimeout(() => location.reload(), 1200);
             } else {
                 showToast('❌ ' + ((res.errors && res.errors[0]) || 'Sync gagal'), true);
                 if (btn) { btn.disabled = false; btn.textContent = '⚡ Sync Sekarang'; }
@@ -1405,6 +1738,200 @@ function runAutoSyncNow() {
             if (btn) { btn.disabled = false; btn.textContent = '⚡ Sync Sekarang'; }
         });
 }
+
+function syncReportSatu(id, forceManual = false) {
+    const body = new URLSearchParams({ ajax: 'sync_report_satu', id, force: forceManual ? '1' : '0' });
+    fetch('kirim_ke_pacs.php', { method: 'POST', body })
+        .then(r => r.json())
+        .then(res => {
+            if (res.ok && res.action === 'skipped_manual' && !forceManual) {
+                if (confirm((res.msg || 'Sudah terisi manual di Khanza.') + '\n\nApakah Anda ingin menimpanya dengan hasil baca PACS ini?')) {
+                    syncReportSatu(id, true);
+                }
+                return;
+            }
+            if (res.ok) {
+                showToast('✅ ' + (res.msg || 'Berhasil sinkron ke hasil_radiologi'));
+            } else {
+                showToast('⚠️ ' + (res.msg || 'Gagal sinkron ke hasil_radiologi'), true);
+            }
+        })
+        .catch(() => showToast('❌ Gagal menghubungi server.', true));
+}
+
+// =========================================================================
+// POP-UP VIEWER GAMBAR PACS + HASIL BACA RADIOLOGI (EXPERTISE)
+// =========================================================================
+let _currentReportRaw = '';
+
+function fmtPacsDateTime(dStr, tStr) {
+    const d = String(dStr || '').replace(/[^0-9]/g, '');
+    const t = String(tStr || '').replace(/[^0-9]/g, '');
+    if (d.length < 8) return '-';
+    let out = `${d.slice(6, 8)}-${d.slice(4, 6)}-${d.slice(0, 4)}`;
+    if (t.length >= 4) {
+        out += ` ${t.slice(0, 2)}:${t.slice(2, 4)}` + (t.length >= 6 ? `:${t.slice(4, 6)}` : '');
+    }
+    return out;
+}
+
+function formatReportHtml(rawText) {
+    const safe = String(rawText || '').trim();
+    if (!safe) {
+        return '<div class="exp-empty">⏳ <strong>Hasil baca radiologi (expertise) belum tersedia.</strong><br>Field <code>report</code> akan otomatis tampil di sini setelah Dokter Spesialis Radiologi melakukan verifikasi/approve di PACS.</div>';
+    }
+    const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const lines = safe.replace(/\r\n/g, '\n').split('\n');
+    let html = '';
+    let buf = [];
+    const flush = () => {
+        const joined = buf.join('\n').trim();
+        if (joined) html += `<div class="exp-text-block">${esc(joined)}</div>`;
+        buf = [];
+    };
+    lines.forEach(line => {
+        const m = line.trim().match(/^\[([^\]]+)\]$/);
+        if (m) {
+            flush();
+            html += `<div class="exp-section-tag">${esc(m[1])}</div>`;
+        } else {
+            buf.push(line);
+        }
+    });
+    flush();
+    return html || `<div class="exp-text-block">${esc(safe)}</div>`;
+}
+
+function bukaViewerPacs(id) {
+    const modal = document.getElementById('pacsViewerModal');
+    const imgPane = document.getElementById('pvImgPane');
+    const expPane = document.getElementById('pvExpPane');
+    const btnToggle = document.getElementById('pvBtnToggleExp');
+    const btnNewTab = document.getElementById('pvBtnNewTab');
+    const btnCopy = document.getElementById('pvBtnCopy');
+
+    _currentReportRaw = '';
+    expPane.classList.remove('hidden');
+    btnToggle.textContent = '◧ Sembunyikan Hasil';
+    btnNewTab.style.display = 'none';
+    btnCopy.style.display = 'none';
+    document.getElementById('pvTitle').textContent = `🖼️ Viewer Radiologi PACS (Order #${id})`;
+    document.getElementById('pvSub').textContent = 'Memuat data dari order_table...';
+    imgPane.innerHTML = '<div class="viewer-pane-empty">⏳ Memuat viewer gambar PACS...</div>';
+    document.getElementById('pvExpMeta').innerHTML = 'Memuat...';
+    document.getElementById('pvExpContent').innerHTML = 'Memuat hasil baca...';
+    document.getElementById('pvExpFoot').innerHTML = '';
+
+    modal.classList.add('show');
+    document.body.style.overflow = 'hidden';
+
+    fetch('kirim_ke_pacs.php?ajax=detail_order&id=' + encodeURIComponent(id))
+        .then(r => r.json())
+        .then(res => {
+            if (!res.ok || !res.data) {
+                imgPane.innerHTML = `<div class="viewer-pane-empty">❌ ${escapeHtml(res.msg || 'Data tidak ditemukan')}</div>`;
+                document.getElementById('pvExpContent').innerHTML = '';
+                return;
+            }
+            const d = res.data;
+            const localUrl = (d.url || '').trim();
+            const pubUrl = (d.publicurl || '').trim();
+            // Jika halaman dibuka lewat HTTPS dan localUrl adalah HTTP, utamakan publicurl (HTTPS) agar tidak diblokir mixed-content
+            const viewerUrl = (window.location.protocol === 'https:' && localUrl.startsWith('http://') && pubUrl.startsWith('https://'))
+                ? pubUrl
+                : (localUrl || pubUrl);
+
+            document.getElementById('pvTitle').textContent = `🖼️ ${d.name || '-'} (${d.pid || '-'})`;
+            document.getElementById('pvSub').textContent =
+                `${d.procedurename || '-'} [${d.modality || '-'}] • Status: ${d.status || '-'} • Acc: ${d.accessionnumber || '-'}`;
+
+            if (viewerUrl) {
+                btnNewTab.href = viewerUrl;
+                btnNewTab.style.display = 'inline-flex';
+                imgPane.innerHTML = `<iframe src="${viewerUrl.replace(/"/g, '&quot;')}" allowfullscreen allow="fullscreen; clipboard-read; clipboard-write"></iframe>`;
+            } else {
+                imgPane.innerHTML = '<div class="viewer-pane-empty">🖼️ URL viewer gambar dari PACS belum tersedia untuk pemeriksaan ini.</div>';
+            }
+
+            // Panel Hasil Baca (Expertise)
+            const approver = (d.approver || '').trim() || '-';
+            const approveTime = fmtPacsDateTime(d.approvedate, d.approvetime);
+            const studyTime = fmtPacsDateTime(d.studydate, d.studytime);
+            const perujuk = (d.referringdoctorname || '').trim() || '-';
+            const klinis = (d.relevantclinicalinfo || '').trim() || '-';
+
+            document.getElementById('pvExpMeta').innerHTML =
+                `<div><strong>Dokter Radiologi:</strong> ${escapeHtml(approver)}</div>` +
+                `<div><strong>Waktu Approve:</strong> ${escapeHtml(approveTime)} &nbsp;|&nbsp; <strong>Study:</strong> ${escapeHtml(studyTime)}</div>` +
+                `<div><strong>Perujuk:</strong> ${escapeHtml(perujuk)}</div>` +
+                `<div><strong>Klinis:</strong> ${escapeHtml(klinis)}</div>`;
+
+            _currentReportRaw = (d.report || '').trim();
+            document.getElementById('pvExpContent').innerHTML = formatReportHtml(_currentReportRaw);
+            if (_currentReportRaw !== '') {
+                btnCopy.style.display = 'inline-flex';
+            }
+
+            let footHtml = `<span style="font-size:11.5px;color:#64748b;">No. Rawat: <code>${(d.no_rawat || '-').replace(/</g,'&lt;')}</code></span>`;
+            const stUpper = String(d.status || '').trim().toUpperCase();
+            if (stUpper === 'FN' && _currentReportRaw !== '') {
+                footHtml += `<button type="button" class="btn btn-success btn-sm" onclick="syncReportSatu(${Number(d.id)})">📥 Sync ke Hasil Radiologi</button>`;
+            }
+            const jpegUrl = (d.jpegurl || d.publicjpegurl || '').trim();
+            if (jpegUrl) {
+                footHtml += `<a href="${jpegUrl.replace(/"/g, '&quot;')}" target="_blank" rel="noopener noreferrer" class="btn btn-outline btn-sm" style="text-decoration:none;">⬇️ Unduh JPEG</a>`;
+            }
+            document.getElementById('pvExpFoot').innerHTML = footHtml;
+        })
+        .catch(() => {
+            imgPane.innerHTML = '<div class="viewer-pane-empty">❌ Gagal memuat data order dari server.</div>';
+        });
+}
+
+function tutupViewerPacs() {
+    const modal = document.getElementById('pacsViewerModal');
+    modal.classList.remove('show');
+    document.getElementById('pvImgPane').innerHTML = '';
+    document.body.style.overflow = '';
+}
+
+function toggleExpertisePanel() {
+    const pane = document.getElementById('pvExpPane');
+    const btn = document.getElementById('pvBtnToggleExp');
+    const hidden = pane.classList.toggle('hidden');
+    btn.textContent = hidden ? '◨ Tampilkan Hasil' : '◧ Sembunyikan Hasil';
+}
+
+function salinExpertise() {
+    if (!_currentReportRaw) return;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(_currentReportRaw)
+            .then(() => showToast('✅ Teks hasil baca radiologi disalin ke clipboard.'))
+            .catch(() => showToast('⚠️ Gagal menyalin teks.', true));
+    } else {
+        const ta = document.createElement('textarea');
+        ta.value = _currentReportRaw;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+        showToast('✅ Teks hasil baca radiologi disalin ke clipboard.');
+    }
+}
+
+document.getElementById('pacsViewerModal').addEventListener('click', function(e) {
+    if (e.target === this) tutupViewerPacs();
+});
+
+document.addEventListener('keydown', function(e) {
+    if (e.key === 'Escape') {
+        if (document.getElementById('pacsViewerModal').classList.contains('show')) {
+            tutupViewerPacs();
+        } else if (document.getElementById('detailModal').classList.contains('show')) {
+            closeModal();
+        }
+    }
+});
 </script>
 </body>
 </html>
