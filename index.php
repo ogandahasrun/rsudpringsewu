@@ -136,6 +136,19 @@ if ($row_instansi = mysqli_fetch_assoc($result_instansi)) {
             <img src="images/bpjs.png" alt="BPJS">
             <span>BPJS</span>
         </a>
+        <a href="satusehat.php" class="menu-item">
+            <svg width="50" height="50" viewBox="0 0 64 64" style="margin-bottom:10px;" aria-label="SATU SEHAT">
+                <defs>
+                    <linearGradient id="ssGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                        <stop offset="0%" stop-color="#0d9488"/>
+                        <stop offset="100%" stop-color="#0284c7"/>
+                    </linearGradient>
+                </defs>
+                <rect x="4" y="4" width="56" height="56" rx="14" fill="url(#ssGrad)"/>
+                <path d="M27 17h10v10h10v10H37v10H27V37H17V27h10V17z" fill="#ffffff"/>
+            </svg>
+            <span>SATU SEHAT</span>
+        </a>
         <a href="jasapelayanan.php" class="menu-item">
             <img src="images/jasapelayanan.png" alt="Jasa Pelayanan">
             <span>Jasa Pelayanan</span>

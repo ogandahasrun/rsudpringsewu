@@ -452,7 +452,7 @@ if ($row_instansi = mysqli_fetch_assoc($result_instansi)) {
             <p><?php echo htmlspecialchars($nama_instansi); ?></p>
         </div>
         <div class="header-badge" id="menuCountBadge">
-            <i class="fas fa-th-large"></i> <span id="visibleCount">42</span> Menu
+            <i class="fas fa-th-large"></i> <span id="visibleCount">44</span> Menu
         </div>
     </div>
 
@@ -471,7 +471,7 @@ if ($row_instansi = mysqli_fetch_assoc($result_instansi)) {
         </div>
 
         <div class="category-pills" id="categoryPills">
-            <button class="category-pill active" data-category="all">Semua (42)</button>
+            <button class="category-pill active" data-category="all">Semua (44)</button>
             <button class="category-pill" data-category="stok">📦 Stok & Gudang</button>
             <button class="category-pill" data-category="pelayanan">💊 Pelayanan & Resep</button>
             <button class="category-pill" data-category="pengadaan">📋 Pengadaan & Faktur</button>
@@ -817,6 +817,22 @@ if ($row_instansi = mysqli_fetch_assoc($result_instansi)) {
                 <i class="fas fa-chart-pie" style="color: #ea580c;"></i>
             </div>
             <span class="menu-title">Laporan PPRA (Gyssens)</span>
+        </a>
+
+        <!-- 43. Permintaan Barang Medis (Umum & NK/PSI) -->
+        <a href="permintaan_medis.php" class="menu-item" data-category="mutasi" data-keywords="permintaan barang medis obat gudang depo ruangan narkotika psikotropika nk psi umum amprah">
+            <div class="menu-icon-wrapper" style="background: rgba(5, 150, 105, 0.14);">
+                <i class="fas fa-file-medical" style="color: #059669;"></i>
+            </div>
+            <span class="menu-title">Permintaan Barang Medis</span>
+        </a>
+
+        <!-- 44. Form Edukasi Pasien Mandiri -->
+        <a href="form_edukasi_pasien_mandiri.php" class="menu-item" data-category="pelayanan" data-keywords="form edukasi pasien mandiri cetak obat khusus insulin tetes mata salep kulit suppo rektal salep mata tetes telinga apoteker konseling">
+            <div class="menu-icon-wrapper" style="background: rgba(2, 132, 199, 0.14);">
+                <i class="fas fa-file-signature" style="color: #0284c7;"></i>
+            </div>
+            <span class="menu-title">Form Edukasi Pasien Mandiri</span>
         </a>
 
         <!-- Empty State Container -->
