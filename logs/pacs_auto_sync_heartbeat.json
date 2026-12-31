@@ -1,0 +1,13 @@
+{
+    "updated_at": "2026-12-31 15:13:22",
+    "ts": 1798704802,
+    "pid": 18928,
+    "os": "Windows",
+    "mode": "daemon",
+    "enabled": true,
+    "trigger_mode": "permintaan",
+    "last_checked": 0,
+    "last_sent": 0,
+    "last_failed": 0,
+    "status": "ok"
+}

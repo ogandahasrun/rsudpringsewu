@@ -1,387 +1,6 @@
 <?php
 include 'koneksi.php';
-date_default_timezone_set('Asia/Jakarta');
-
-// =========================================================================
-// HELPER FUNCTIONS
-// =========================================================================
-
-function formatYmd($date) {
-    if (empty($date) || $date === '0000-00-00') return '';
-    return preg_replace('/[^0-9]/', '', substr($date, 0, 10));
-}
-
-function formatYmdHis($date, $time) {
-    $d = formatYmd($date);
-    if ($d === '') return '';
-    $t = (!empty($time) && $time !== '00:00:00') ? preg_replace('/[^0-9]/', '', substr($time, 0, 8)) : '000000';
-    $t = str_pad(substr($t, 0, 6), 6, '0');
-    return $d . $t;
-}
-
-function mapSex($jk) {
-    $jk = strtoupper(trim((string)$jk));
-    if ($jk === 'L') return 'M';
-    if ($jk === 'P') return 'F';
-    return 'O';
-}
-
-function mapPatientClass($status) {
-    $s = strtolower(trim((string)$status));
-    return ($s === 'ranap') ? 'I' : 'O';
-}
-
-function detectModality($nm_perawatan, $english_name = '') {
-    $text = strtoupper($nm_perawatan . ' ' . $english_name);
-    if (preg_match('/\b(MSCT|CTSCAN|CT\s*SCAN|CT)\b/', $text) || strpos($text, 'CT-') !== false) {
-        return 'CT';
-    }
-    if (preg_match('/\b(USG|ULTRASONO|DOPPLER|ECHO|US)\b/', $text)) {
-        return 'US';
-    }
-    if (preg_match('/\b(MRI|MRA|MR)\b/', $text)) {
-        return 'MR';
-    }
-    if (preg_match('/\b(PANORAMIC|CEPHALO|DENTAL)\b/', $text)) {
-        return 'PX';
-    }
-    if (strpos($text, 'MAMMO') !== false) {
-        return 'MG';
-    }
-    if (preg_match('/\b(FLUORO|C-ARM|IVP|BNO\s*IVP|HSG)\b/', $text)) {
-        return 'RF';
-    }
-    return 'CR';
-}
-
-function cleanPhone($phone) {
-    $p = preg_replace('/[^0-9+]/', '', (string)$phone);
-    return substr($p, 0, 20);
-}
-
-function cutStr($str, $len) {
-    return mb_substr(trim((string)$str), 0, $len, 'UTF-8');
-}
-
-function buildAccessionNumber($noorder, $kd_jenis_prw) {
-    $clean_order = preg_replace('/^PR/i', '', trim((string)$noorder));
-    return $clean_order . trim((string)$kd_jenis_prw);
-}
-
-function getDefaultRadiologist($koneksi) {
-    $res = mysqli_query($koneksi, "SELECT s.kd_dokterrad AS kd_dokter, d.nm_dokter FROM set_pjlab s LEFT JOIN dokter d ON s.kd_dokterrad = d.kd_dokter LIMIT 1");
-    if ($res && $row = mysqli_fetch_assoc($res)) {
-        return [
-            'kd_dokter' => $row['kd_dokter'] ?? '',
-            'nm_dokter' => $row['nm_dokter'] ?? ''
-        ];
-    }
-    return ['kd_dokter' => '', 'nm_dokter' => ''];
-}
-
-function getRadiologistList($koneksi) {
-    $list = [];
-    $sql = "SELECT kd_dokter, nm_dokter FROM dokter
-            WHERE status = '1'
-            ORDER BY (CASE WHEN nm_dokter LIKE '%Sp.Rad%' OR nm_dokter LIKE '%Rad%' THEN 0 ELSE 1 END), nm_dokter ASC";
-    $res = mysqli_query($koneksi, $sql);
-    if ($res) {
-        while ($row = mysqli_fetch_assoc($res)) {
-            $list[] = $row;
-        }
-    }
-    return $list;
-}
-
-// Ambil detail lengkap satu permintaan radiologi untuk dipetakan ke order_table
-function buildOrderPayload($koneksi, $noorder, $kd_jenis_prw, $attending_id = '', $modality_override = '', $accession_override = '') {
-    $sql = "SELECT
-                pr.noorder,
-                pr.no_rawat,
-                pr.tgl_permintaan,
-                pr.jam_permintaan,
-                pr.dokter_perujuk,
-                pr.status AS status_permintaan,
-                pr.informasi_tambahan,
-                pr.diagnosa_klinis,
-                ppr.kd_jenis_prw,
-                jpr.nm_perawatan,
-                rp.tgl_registrasi,
-                rp.jam_reg,
-                rp.kd_poli,
-                rp.status_lanjut,
-                pol.nm_poli,
-                p.no_rkm_medis,
-                p.nm_pasien,
-                p.tgl_lahir,
-                p.jk,
-                p.no_tlp,
-                d_ref.nm_dokter AS nm_dokter_perujuk,
-                ssmr.display AS english_display,
-                mmr.modality AS mapped_modality,
-                (
-                    SELECT b.nm_bangsal
-                    FROM kamar_inap ki
-                    INNER JOIN kamar k ON ki.kd_kamar = k.kd_kamar
-                    INNER JOIN bangsal b ON k.kd_bangsal = b.kd_bangsal
-                    WHERE ki.no_rawat = pr.no_rawat
-                    ORDER BY ki.tgl_masuk DESC, ki.jam_masuk DESC
-                    LIMIT 1
-                ) AS nm_bangsal_inap,
-                (
-                    SELECT k.kelas
-                    FROM kamar_inap ki
-                    INNER JOIN kamar k ON ki.kd_kamar = k.kd_kamar
-                    WHERE ki.no_rawat = pr.no_rawat
-                    ORDER BY ki.tgl_masuk DESC, ki.jam_masuk DESC
-                    LIMIT 1
-                ) AS kelas_inap,
-                (
-                    SELECT COUNT(*)
-                    FROM permintaan_pemeriksaan_radiologi ppr2
-                    WHERE ppr2.noorder = pr.noorder
-                ) AS jml_item_order,
-                (
-                    SELECT COUNT(*)
-                    FROM permintaan_pemeriksaan_radiologi ppr3
-                    WHERE ppr3.noorder = pr.noorder AND ppr3.kd_jenis_prw <= ppr.kd_jenis_prw
-                ) AS urut_item_order,
-                (
-                    SELECT per.kd_dokter
-                    FROM periksa_radiologi per
-                    WHERE per.no_rawat = pr.no_rawat AND per.kd_jenis_prw = ppr.kd_jenis_prw
-                    ORDER BY per.tgl_periksa DESC, per.jam DESC
-                    LIMIT 1
-                ) AS kd_dokter_periksa
-            FROM permintaan_radiologi pr
-            INNER JOIN permintaan_pemeriksaan_radiologi ppr ON pr.noorder = ppr.noorder
-            INNER JOIN jns_perawatan_radiologi jpr ON ppr.kd_jenis_prw = jpr.kd_jenis_prw
-            INNER JOIN reg_periksa rp ON pr.no_rawat = rp.no_rawat
-            INNER JOIN pasien p ON rp.no_rkm_medis = p.no_rkm_medis
-            LEFT JOIN poliklinik pol ON rp.kd_poli = pol.kd_poli
-            LEFT JOIN dokter d_ref ON pr.dokter_perujuk = d_ref.kd_dokter
-            LEFT JOIN satu_sehat_mapping_radiologi ssmr ON ppr.kd_jenis_prw = ssmr.kd_jenis_prw
-            LEFT JOIN mapping_modality_radiologi mmr ON ppr.kd_jenis_prw = mmr.kd_jenis_prw
-            WHERE pr.noorder = ? AND ppr.kd_jenis_prw = ?
-            LIMIT 1";
-
-    $stmt = mysqli_prepare($koneksi, $sql);
-    if (!$stmt) return null;
-    mysqli_stmt_bind_param($stmt, 'ss', $noorder, $kd_jenis_prw);
-    mysqli_stmt_execute($stmt);
-    $res = mysqli_stmt_get_result($stmt);
-    $row = $res ? mysqli_fetch_assoc($res) : null;
-    mysqli_stmt_close($stmt);
-
-    if (!$row) return null;
-
-    // Tentukan dokter penanggung jawab radiologi
-    $doc_id = trim((string)$attending_id);
-    if ($doc_id === '' && !empty($row['kd_dokter_periksa']) && $row['kd_dokter_periksa'] !== '-') {
-        $doc_id = $row['kd_dokter_periksa'];
-    }
-    $doc_name = '';
-    if ($doc_id === '') {
-        $def = getDefaultRadiologist($koneksi);
-        $doc_id = $def['kd_dokter'];
-        $doc_name = $def['nm_dokter'];
-    } else {
-        $sd = mysqli_prepare($koneksi, "SELECT nm_dokter FROM dokter WHERE kd_dokter = ? LIMIT 1");
-        if ($sd) {
-            mysqli_stmt_bind_param($sd, 's', $doc_id);
-            mysqli_stmt_execute($sd);
-            $rd = mysqli_stmt_get_result($sd);
-            if ($rd && $dr = mysqli_fetch_assoc($rd)) {
-                $doc_name = $dr['nm_dokter'];
-            }
-            mysqli_stmt_close($sd);
-        }
-    }
-
-    // Accession number: noorder tanpa awalan "PR" + kd_jenis_prw (contoh: PR20261211022 + 24001 => 2026121102224001)
-    if (trim((string)$accession_override) !== '') {
-        $accession = trim((string)$accession_override);
-    } else {
-        $accession = buildAccessionNumber($row['noorder'], $row['kd_jenis_prw']);
-    }
-
-    // Patient class & organisasi pengirim
-    $is_ranap = (strtolower($row['status_permintaan']) === 'ranap' || strtolower($row['status_lanjut']) === 'ranap');
-    $patient_class = $is_ranap ? 'I' : 'O';
-    $entering_org = ($is_ranap && !empty($row['nm_bangsal_inap']))
-        ? $row['nm_bangsal_inap']
-        : ($row['nm_poli'] ?: $row['kd_poli']);
-
-    // Ambulatory status (Emergency Y/N)
-    $poli_upper = strtoupper(($row['kd_poli'] ?? '') . ' ' . ($row['nm_poli'] ?? ''));
-    $ambulatory = (strpos($poli_upper, 'IGD') !== false || strpos($poli_upper, 'UGD') !== false) ? 'Y' : 'N';
-
-    // VIP Indicator (Y/N)
-    $kelas_upper = strtoupper((string)($row['kelas_inap'] ?? ''));
-    $vip = (strpos($kelas_upper, 'VIP') !== false) ? 'Y' : 'N';
-
-    // Relevant clinical info
-    $clinical_parts = [];
-    if (!empty(trim((string)$row['diagnosa_klinis'])) && trim((string)$row['diagnosa_klinis']) !== '-') {
-        $clinical_parts[] = trim($row['diagnosa_klinis']);
-    }
-    if (!empty(trim((string)$row['informasi_tambahan'])) && trim((string)$row['informasi_tambahan']) !== '-') {
-        $clinical_parts[] = trim($row['informasi_tambahan']);
-    }
-    $relevant_clinical = implode(' - ', $clinical_parts);
-
-    // Procedure English name & Modality (prioritas: override dropdown -> mapping_modality_radiologi -> detectModality)
-    $proc_name = trim((string)$row['nm_perawatan']);
-    $proc_eng = !empty($row['english_display']) ? trim((string)$row['english_display']) : $proc_name;
-    $mapped_mod = strtoupper(trim((string)($row['mapped_modality'] ?? '')));
-    if (trim((string)$modality_override) !== '') {
-        $modality = strtoupper(trim((string)$modality_override));
-    } elseif ($mapped_mod !== '') {
-        $modality = $mapped_mod;
-    } else {
-        $modality = detectModality($proc_name, $proc_eng);
-    }
-
-    return [
-        'no_rawat'                 => cutStr($row['no_rawat'], 17),
-        'pid'                      => cutStr($row['no_rkm_medis'], 10),
-        'name'                     => cutStr($row['nm_pasien'], 100),
-        'accessionnumber'          => cutStr($accession, 225),
-        'namealias'                => cutStr($row['nm_pasien'], 100),
-        'birthdate'                => cutStr(formatYmd($row['tgl_lahir']), 15),
-        'sex'                      => mapSex($row['jk']),
-        'patientclass'             => $patient_class,
-        'attendingdoctorid'        => cutStr($doc_id, 11),
-        'attendingdoctorname'      => cutStr($doc_name, 50),
-        'referringdoctorid'        => cutStr($row['dokter_perujuk'], 11),
-        'referringdoctorname'      => cutStr($row['nm_dokter_perujuk'] ?: $row['dokter_perujuk'], 100),
-        'ambulatorystatus'         => $ambulatory,
-        'vipindicator'             => $vip,
-        'admitdate'                => formatYmdHis($row['tgl_registrasi'], $row['jam_reg']),
-        'status'                   => 'NW',
-        'effectivedate'            => formatYmdHis($row['tgl_permintaan'], $row['jam_permintaan']),
-        'relevantclinicalinfo'     => cutStr($relevant_clinical, 2048),
-        'procedure'                => cutStr($row['kd_jenis_prw'], 50),
-        'procedurename'            => cutStr($proc_name, 1024),
-        'procedureenglishname'     => cutStr($proc_eng, 1024),
-        'modality'                 => cutStr($modality, 50),
-        'enteringoganization'      => cutStr($entering_org, 100),
-        'specifiedradiologistid'   => $doc_id !== '' ? cutStr($doc_id, 11) : null,
-        'specifiedradiologistname' => $doc_name !== '' ? cutStr($doc_name, 100) : null,
-        'phonenumber'              => cleanPhone($row['no_tlp']),
-        'servicerequest'           => 1
-    ];
-}
-
-function insertOrderToPacs($koneksi, $payload) {
-    // Cek duplikat berdasarkan (no_rawat + procedure) atau accessionnumber
-    $chk = mysqli_prepare($koneksi, "SELECT id, accessionnumber, status FROM order_table WHERE (no_rawat = ? AND `procedure` = ?) OR accessionnumber = ? LIMIT 1");
-    if (!$chk) {
-        return ['ok' => false, 'msg' => 'Gagal prepare cek duplikat: ' . mysqli_error($koneksi)];
-    }
-    mysqli_stmt_bind_param($chk, 'sss', $payload['no_rawat'], $payload['procedure'], $payload['accessionnumber']);
-    mysqli_stmt_execute($chk);
-    $res_chk = mysqli_stmt_get_result($chk);
-    if ($res_chk && $dup = mysqli_fetch_assoc($res_chk)) {
-        mysqli_stmt_close($chk);
-        return ['ok' => false, 'duplicate' => true, 'msg' => "Sudah pernah dikirim (ID #{$dup['id']}, Accession: {$dup['accessionnumber']}, Status: {$dup['status']})."];
-    }
-    mysqli_stmt_close($chk);
-
-    mysqli_begin_transaction($koneksi);
-    try {
-        // Generate ID urut berikutnya secara aman
-        $q_max = mysqli_query($koneksi, "SELECT COALESCE(MAX(id), 0) AS max_id FROM order_table FOR UPDATE");
-        if (!$q_max) {
-            throw new Exception('Gagal mengambil ID terakhir: ' . mysqli_error($koneksi));
-        }
-        $r_max = mysqli_fetch_assoc($q_max);
-        $next_id = ((int)$r_max['max_id']) + 1;
-
-        $sql_ins = "INSERT INTO order_table (
-                        id,
-                        no_rawat,
-                        pid,
-                        name,
-                        accessionnumber,
-                        namealias,
-                        birthdate,
-                        sex,
-                        patientclass,
-                        attendingdoctorid,
-                        attendingdoctorname,
-                        referringdoctorid,
-                        referringdoctorname,
-                        ambulatorystatus,
-                        vipindicator,
-                        admitdate,
-                        status,
-                        effectivedate,
-                        relevantclinicalinfo,
-                        `procedure`,
-                        procedurename,
-                        procedureenglishname,
-                        modality,
-                        enteringoganization,
-                        specifiedradiologistid,
-                        specifiedradiologistname,
-                        phonenumber,
-                        servicerequest
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
-
-        $stmt = mysqli_prepare($koneksi, $sql_ins);
-        if (!$stmt) {
-            throw new Exception('Gagal prepare insert: ' . mysqli_error($koneksi));
-        }
-
-        $types = 'i' . str_repeat('s', 26) . 'i';
-        mysqli_stmt_bind_param(
-            $stmt,
-            $types,
-            $next_id,
-            $payload['no_rawat'],
-            $payload['pid'],
-            $payload['name'],
-            $payload['accessionnumber'],
-            $payload['namealias'],
-            $payload['birthdate'],
-            $payload['sex'],
-            $payload['patientclass'],
-            $payload['attendingdoctorid'],
-            $payload['attendingdoctorname'],
-            $payload['referringdoctorid'],
-            $payload['referringdoctorname'],
-            $payload['ambulatorystatus'],
-            $payload['vipindicator'],
-            $payload['admitdate'],
-            $payload['status'],
-            $payload['effectivedate'],
-            $payload['relevantclinicalinfo'],
-            $payload['procedure'],
-            $payload['procedurename'],
-            $payload['procedureenglishname'],
-            $payload['modality'],
-            $payload['enteringoganization'],
-            $payload['specifiedradiologistid'],
-            $payload['specifiedradiologistname'],
-            $payload['phonenumber'],
-            $payload['servicerequest']
-        );
-
-        if (!mysqli_stmt_execute($stmt)) {
-            $err = mysqli_stmt_error($stmt);
-            mysqli_stmt_close($stmt);
-            throw new Exception('Gagal menyimpan ke order_table: ' . $err);
-        }
-        mysqli_stmt_close($stmt);
-        mysqli_commit($koneksi);
-
-        return ['ok' => true, 'id' => $next_id, 'accessionnumber' => $payload['accessionnumber']];
-    } catch (Exception $e) {
-        mysqli_rollback($koneksi);
-        return ['ok' => false, 'msg' => $e->getMessage()];
-    }
-}
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'pacs_helper.php';
 
 // =========================================================================
 // AJAX ENDPOINTS
@@ -520,9 +139,40 @@ if (isset($_REQUEST['ajax'])) {
         exit;
     }
 
+    // 6. Simpan pengaturan Auto-Sync PACS
+    if ($ajax === 'autosync_save' && $_SERVER['REQUEST_METHOD'] === 'POST') {
+        $ok = pacsSaveConfig([
+            'enabled'          => !empty($_POST['enabled']),
+            'trigger_mode'     => $_POST['trigger_mode'] ?? 'permintaan',
+            'interval_seconds' => isset($_POST['interval_seconds']) ? (int)$_POST['interval_seconds'] : 15,
+            'lookback_days'    => isset($_POST['lookback_days']) ? (int)$_POST['lookback_days'] : 1,
+            'cutoff_date'      => $_POST['cutoff_date'] ?? date('Y-m-d'),
+        ]);
+        echo json_encode([
+            'ok'  => $ok,
+            'msg' => $ok ? 'Pengaturan Auto-Sync berhasil disimpan.' : 'Gagal menyimpan pacs_sync_config.php (cek izin tulis).',
+            'cfg' => pacsGetConfig(),
+        ]);
+        exit;
+    }
+
+    // 7. Jalankan 1 siklus Auto-Sync sekarang (manual trigger dari web)
+    if ($ajax === 'autosync_run_now' && $_SERVER['REQUEST_METHOD'] === 'POST') {
+        $cfg = pacsGetConfig();
+        $res = pacsRunAutoSyncCycle($koneksi, $cfg, false);
+        pacsLog("WEB_SYNC range={$res['start_date']}..{$res['end_date']} mode={$res['trigger_mode']} checked={$res['checked']} sent={$res['sent']} dup={$res['duplicate']} failed={$res['failed']}");
+        echo json_encode($res);
+        exit;
+    }
+
     echo json_encode(['ok' => false, 'msg' => 'Aksi tidak dikenal.']);
     exit;
 }
+
+// Status & konfigurasi Auto-Sync PACS
+$pacsCfg    = pacsGetConfig();
+$pacsDaemon = pacsGetDaemonStatus();
+$pacsLogs   = pacsReadRecentLogs(12);
 
 // =========================================================================
 // FILTER & DATA LOADING UNTUK HALAMAN UTAMA
@@ -985,6 +635,53 @@ if ($res_mod = @mysqli_query($koneksi, "SELECT DISTINCT UPPER(TRIM(modality)) AS
             display: none;
             max-width: 420px;
         }
+        .autosync-bar {
+            background: #f0f9ff;
+            border: 1.5px solid #bae6fd;
+            border-radius: 12px;
+            padding: 14px 18px;
+            margin-bottom: 18px;
+        }
+        .autosync-top {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 10px;
+        }
+        .autosync-pills { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+        .as-pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 4px 11px;
+            border-radius: 999px;
+            font-size: 12px;
+            font-weight: 700;
+        }
+        .as-pill-on { background: #dcfce7; color: #166534; }
+        .as-pill-off { background: #fee2e2; color: #991b1b; }
+        .as-pill-warn { background: #fef3c7; color: #92400e; }
+        .as-pill-info { background: #e0f2fe; color: #075985; }
+        .autosync-cfg {
+            display: none;
+            margin-top: 12px;
+            padding-top: 12px;
+            border-top: 1px dashed #93c5fd;
+        }
+        .autosync-cfg.open { display: block; }
+        .autosync-logbox {
+            margin-top: 10px;
+            background: #0f172a;
+            color: #e2e8f0;
+            font-family: Consolas, monospace;
+            font-size: 11.5px;
+            padding: 10px 12px;
+            border-radius: 8px;
+            max-height: 150px;
+            overflow-y: auto;
+            white-space: pre-wrap;
+        }
     </style>
 </head>
 <body>
@@ -998,6 +695,75 @@ if ($res_mod = @mysqli_query($koneksi, "SELECT DISTINCT UPPER(TRIM(modality)) AS
     </div>
 
     <div class="content">
+        <!-- Panel Status & Kontrol Auto-Sync PACS -->
+        <div class="autosync-bar">
+            <div class="autosync-top">
+                <div class="autosync-pills">
+                    <strong style="color:#0c4a6e;font-size:13.5px;">🤖 Auto-Sync PACS:</strong>
+                    <span class="as-pill <?= $pacsCfg['enabled'] ? 'as-pill-on' : 'as-pill-off' ?>">
+                        <?= $pacsCfg['enabled'] ? '● AKTIF' : '○ NONAKTIF' ?>
+                    </span>
+                    <span class="as-pill <?= $pacsDaemon['running'] ? 'as-pill-on' : 'as-pill-warn' ?>">
+                        <?= $pacsDaemon['running']
+                            ? '⚙️ Worker Berjalan (PID ' . htmlspecialchars((string)$pacsDaemon['pid']) . ')'
+                            : '⚠️ Worker Background Belum Jalan' ?>
+                    </span>
+                    <span class="as-pill as-pill-info">
+                        Pemicu: <?= $pacsCfg['trigger_mode'] === 'sampel' ? 'Setelah Terima Sampel' : 'Langsung Saat Permintaan' ?>
+                    </span>
+                    <span style="font-size:12px;color:#475569;">
+                        Interval <?= (int)$pacsCfg['interval_seconds'] ?> dtk • Mulai <?= htmlspecialchars($pacsCfg['cutoff_date']) ?>
+                        <?php if (!empty($pacsDaemon['updated_at'])): ?>
+                            • Detak terakhir: <?= htmlspecialchars($pacsDaemon['updated_at']) ?>
+                        <?php endif; ?>
+                    </span>
+                </div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                    <button type="button" class="btn btn-primary" style="padding:7px 13px;font-size:12.5px;" id="btnRunAutoSyncNow" onclick="runAutoSyncNow()">
+                        ⚡ Sync Sekarang
+                    </button>
+                    <button type="button" class="btn btn-secondary" style="padding:7px 13px;font-size:12.5px;" onclick="toggleAutoSyncPanel()">
+                        ⚙️ Pengaturan & Log
+                    </button>
+                </div>
+            </div>
+
+            <div class="autosync-cfg" id="autoSyncCfgPanel">
+                <div class="filter-grid" style="grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));">
+                    <div class="form-group">
+                        <label for="as_enabled">Status Auto-Sync</label>
+                        <select id="as_enabled">
+                            <option value="1" <?= $pacsCfg['enabled'] ? 'selected' : '' ?>>Aktif (Kirim Otomatis)</option>
+                            <option value="0" <?= !$pacsCfg['enabled'] ? 'selected' : '' ?>>Nonaktif (Manual Saja)</option>
+                        </select>
+                    </div>
+                    <div class="form-group">
+                        <label for="as_trigger">Titik Pemicu Kirim</label>
+                        <select id="as_trigger">
+                            <option value="permintaan" <?= $pacsCfg['trigger_mode'] === 'permintaan' ? 'selected' : '' ?>>Langsung Saat Permintaan</option>
+                            <option value="sampel" <?= $pacsCfg['trigger_mode'] === 'sampel' ? 'selected' : '' ?>>Setelah Terima Sampel (tgl_sampel)</option>
+                        </select>
+                    </div>
+                    <div class="form-group">
+                        <label for="as_interval">Interval Cek (detik)</label>
+                        <input type="number" id="as_interval" min="5" max="300" value="<?= (int)$pacsCfg['interval_seconds'] ?>">
+                    </div>
+                    <div class="form-group">
+                        <label for="as_lookback">Rentang Hari Cek</label>
+                        <input type="number" id="as_lookback" min="1" max="30" value="<?= (int)$pacsCfg['lookback_days'] ?>">
+                    </div>
+                    <div class="form-group">
+                        <label for="as_cutoff">Batas Tanggal Mulai (Cut-off)</label>
+                        <input type="date" id="as_cutoff" value="<?= htmlspecialchars($pacsCfg['cutoff_date']) ?>">
+                    </div>
+                    <div class="form-group">
+                        <button type="button" class="btn btn-success" onclick="saveAutoSyncCfg()">💾 Simpan Pengaturan</button>
+                    </div>
+                </div>
+                <div class="autosync-logbox"><?= empty($pacsLogs) ? '(Belum ada log aktivitas auto-sync)' : htmlspecialchars(implode("\n", $pacsLogs)) ?></div>
+            </div>
+        </div>
+
         <!-- Ringkasan -->
         <div class="stats-grid">
             <div class="stat-card stat-total">
@@ -1590,6 +1356,54 @@ function hapusOrder(id, acc) {
             }
         })
         .catch(() => showToast('❌ Terjadi kesalahan koneksi.', true));
+}
+
+function toggleAutoSyncPanel() {
+    const el = document.getElementById('autoSyncCfgPanel');
+    if (el) el.classList.toggle('open');
+}
+
+function saveAutoSyncCfg() {
+    const body = new URLSearchParams({
+        ajax: 'autosync_save',
+        enabled: document.getElementById('as_enabled').value,
+        trigger_mode: document.getElementById('as_trigger').value,
+        interval_seconds: document.getElementById('as_interval').value,
+        lookback_days: document.getElementById('as_lookback').value,
+        cutoff_date: document.getElementById('as_cutoff').value
+    });
+    fetch('kirim_ke_pacs.php', { method: 'POST', body })
+        .then(r => r.json())
+        .then(res => {
+            if (res.ok) {
+                showToast('✅ ' + res.msg);
+                setTimeout(() => location.reload(), 900);
+            } else {
+                showToast('❌ ' + (res.msg || 'Gagal menyimpan pengaturan'), true);
+            }
+        })
+        .catch(() => showToast('❌ Gagal terhubung ke server.', true));
+}
+
+function runAutoSyncNow() {
+    const btn = document.getElementById('btnRunAutoSyncNow');
+    if (btn) { btn.disabled = true; btn.textContent = '⏳ Menyinkronkan...'; }
+    const body = new URLSearchParams({ ajax: 'autosync_run_now' });
+    fetch('kirim_ke_pacs.php', { method: 'POST', body })
+        .then(r => r.json())
+        .then(res => {
+            if (res.ok) {
+                showToast(`✅ Sync selesai! Diperiksa: ${res.checked}, Terkirim baru: ${res.sent}, Gagal: ${res.failed}`, res.failed > 0);
+                setTimeout(() => location.reload(), 1000);
+            } else {
+                showToast('❌ ' + ((res.errors && res.errors[0]) || 'Sync gagal'), true);
+                if (btn) { btn.disabled = false; btn.textContent = '⚡ Sync Sekarang'; }
+            }
+        })
+        .catch(() => {
+            showToast('❌ Terjadi kesalahan koneksi.', true);
+            if (btn) { btn.disabled = false; btn.textContent = '⚡ Sync Sekarang'; }
+        });
 }
 </script>
 </body>
