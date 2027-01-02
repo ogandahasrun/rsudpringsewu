@@ -60,6 +60,7 @@ if (isset($_REQUEST['ajax'])) {
         }
 
         $berhasil = 0;
+        $diperbarui = 0;
         $duplikat = 0;
         $gagal = 0;
         $errors = [];
@@ -78,7 +79,12 @@ if (isset($_REQUEST['ajax'])) {
             }
             $res = insertOrderToPacs($koneksi, $payload);
             if ($res['ok']) {
-                $berhasil++;
+                $act = $res['action'] ?? 'inserted';
+                if ($act === 'updated' || $act === 'updated_reassigned') {
+                    $diperbarui++;
+                } else {
+                    $berhasil++;
+                }
             } elseif (!empty($res['duplicate'])) {
                 $duplikat++;
             } else {
@@ -90,6 +96,7 @@ if (isset($_REQUEST['ajax'])) {
         echo json_encode([
             'ok' => true,
             'berhasil' => $berhasil,
+            'diperbarui' => $diperbarui,
             'duplikat' => $duplikat,
             'gagal' => $gagal,
             'errors' => $errors
@@ -166,7 +173,7 @@ if (isset($_REQUEST['ajax'])) {
         $res = pacsRunAutoSyncCycle($koneksi, $cfg, false);
         $rep = pacsRunReportSyncCycle($koneksi, $cfg, false);
         pacsLog(
-            "WEB_SYNC ORDER[range={$res['start_date']}..{$res['end_date']} checked={$res['checked']} sent={$res['sent']} failed={$res['failed']}]"
+            "WEB_SYNC ORDER[range={$res['start_date']}..{$res['end_date']} checked={$res['checked']} sent={$res['sent']} upd={$res['updated']} clean_nw={$res['cleaned_nw']} failed={$res['failed']}]"
             . " | REPORT[status={$rep['status_filter']} checked={$rep['checked']} ins={$rep['inserted']} upd={$rep['updated']} wait={$rep['waiting_periksa']} skip_manual={$rep['skipped_manual']} failed={$rep['failed']}]"
         );
         echo json_encode([
@@ -174,10 +181,12 @@ if (isset($_REQUEST['ajax'])) {
             'order'  => $res,
             'report' => $rep,
             // Kompatibilitas field lama
-            'checked' => $res['checked'],
-            'sent'    => $res['sent'],
-            'failed'  => $res['failed'] + $rep['failed'],
-            'errors'  => array_merge($res['errors'] ?? [], $rep['errors'] ?? []),
+            'checked'    => $res['checked'],
+            'sent'       => $res['sent'],
+            'updated'    => $res['updated'],
+            'cleaned_nw' => $res['cleaned_nw'],
+            'failed'     => $res['failed'] + $rep['failed'],
+            'errors'     => array_merge($res['errors'] ?? [], $rep['errors'] ?? []),
         ]);
         exit;
     }
@@ -363,9 +372,31 @@ $sql_ot = "SELECT ot.*,
                        ON hr.no_rawat = per.no_rawat AND hr.tgl_periksa = per.tgl_periksa AND hr.jam = per.jam
                    WHERE per.no_rawat = ot.no_rawat AND per.kd_jenis_prw = ot.`procedure`
                      AND TRIM(hr.hasil) <> ''
-               ) AS has_hasil_simrs
+               ) AS has_hasil_simrs,
+               EXISTS(
+                   SELECT 1
+                   FROM permintaan_radiologi pr
+                   INNER JOIN permintaan_pemeriksaan_radiologi ppr ON pr.noorder = ppr.noorder
+                   INNER JOIN reg_periksa rp ON pr.no_rawat = rp.no_rawat
+                   WHERE pr.no_rawat = ot.no_rawat
+                     AND ppr.kd_jenis_prw = ot.`procedure`
+                     AND rp.stts <> 'Batal'
+               ) AS exists_in_permintaan,
+               (
+                   SELECT pr2.no_rawat
+                   FROM permintaan_radiologi pr2
+                   INNER JOIN permintaan_pemeriksaan_radiologi ppr2
+                       ON pr2.noorder = ppr2.noorder AND ppr2.kd_jenis_prw = ot.`procedure`
+                   INNER JOIN reg_periksa rp2 ON pr2.no_rawat = rp2.no_rawat
+                   WHERE pr2.noorder = CONCAT('PR', LEFT(ot.accessionnumber, GREATEST(0, CHAR_LENGTH(ot.accessionnumber) - CHAR_LENGTH(ot.`procedure`))))
+                     AND CONCAT(REPLACE(pr2.noorder, 'PR', ''), ppr2.kd_jenis_prw) = ot.accessionnumber
+                     AND pr2.no_rawat <> ot.no_rawat
+                     AND rp2.stts <> 'Batal'
+                   LIMIT 1
+               ) AS collision_other_nr
            FROM order_table ot WHERE " . implode(' AND ', $ot_where) . " ORDER BY ot.id DESC LIMIT 500";
 $order_table_rows = [];
+$total_orphan_ot = 0;
 $stmt_ot = mysqli_prepare($koneksi, $sql_ot);
 if ($stmt_ot) {
     mysqli_stmt_bind_param($stmt_ot, $ot_types, ...$ot_params);
@@ -373,6 +404,10 @@ if ($stmt_ot) {
     $res_ot = mysqli_stmt_get_result($stmt_ot);
     if ($res_ot) {
         while ($r = mysqli_fetch_assoc($res_ot)) {
+            $isOrph = (empty($r['exists_in_permintaan']) && empty($r['has_periksa_simrs']));
+            if ($isOrph || !empty($r['collision_other_nr'])) {
+                $total_orphan_ot++;
+            }
             $order_table_rows[] = $r;
         }
     }
@@ -605,6 +640,19 @@ if ($res_mod = @mysqli_query($koneksi, "SELECT DISTINCT UPPER(TRIM(modality)) AS
         .badge-synced { background: #dcfce7; color: #166534; border: 1px solid #86efac; }
         .badge-wait { background: #fef9c3; color: #854d0e; border: 1px solid #fde047; }
         .badge-pending { background: #ffedd5; color: #c2410c; }
+        .badge-orphan { background: #fee2e2; color: #991b1b; border: 1px solid #fca5a5; }
+        .alert-orphan {
+            background: #fef2f2;
+            border: 1.5px solid #fca5a5;
+            color: #991b1b;
+            padding: 11px 14px;
+            border-radius: 10px;
+            margin-bottom: 12px;
+            font-size: 12.8px;
+            line-height: 1.5;
+        }
+        tr.row-orphan { background: #fef2f2 !important; }
+        tr.row-orphan:hover { background: #fee2e2 !important; }
 
         .select-modality {
             padding: 5px 7px;
@@ -1199,7 +1247,11 @@ if ($res_mod = @mysqli_query($koneksi, "SELECT DISTINCT UPPER(TRIM(modality)) AS
                                 <?php endif; ?>
                             </td>
                             <td>
-                                <?php if (!$is_sent): ?>
+                                <?php
+                                    $pst_mod = strtoupper(trim((string)($r['pacs_status'] ?? '')));
+                                    $can_edit_mod = (!$is_sent || $pst_mod === 'NW');
+                                ?>
+                                <?php if ($can_edit_mod): ?>
                                     <select class="select-modality" data-row-mod>
                                         <?php foreach ($modality_options as $mo): ?>
                                             <option value="<?= htmlspecialchars($mo) ?>" <?= $auto_mod === $mo ? 'selected' : '' ?>><?= htmlspecialchars($mo) ?></option>
@@ -1245,14 +1297,22 @@ if ($res_mod = @mysqli_query($koneksi, "SELECT DISTINCT UPPER(TRIM(modality)) AS
                                         👁️ Preview
                                     </button>
                                     <button type="button" class="btn btn-success btn-sm"
-                                            onclick="kirimSatu(this)">
+                                            onclick="kirimSatu(this, false)">
                                         🚀 Kirim
                                     </button>
                                 <?php else: ?>
                                     <?php
                                         $img_url = trim((string)($r['pacs_url'] ?? ''));
                                         $has_rep = trim((string)($r['pacs_report'] ?? '')) !== '';
+                                        $is_still_nw = ($pst === 'NW');
                                     ?>
+                                    <?php if ($is_still_nw): ?>
+                                        <button type="button" class="btn btn-warning btn-sm"
+                                                onclick="kirimSatu(this, true)"
+                                                title="Status masih NW (belum ditarik PACS): klik untuk memperbarui data order dari SIMRS secara aman">
+                                            🔄 Update NW
+                                        </button>
+                                    <?php endif; ?>
                                     <?php if ($img_url !== '' || $has_rep): ?>
                                         <button type="button"
                                                 class="btn btn-success btn-sm"
@@ -1260,7 +1320,7 @@ if ($res_mod = @mysqli_query($koneksi, "SELECT DISTINCT UPPER(TRIM(modality)) AS
                                                 title="Buka gambar radiologi & hasil baca (expertise) dalam pop-up">
                                             <?= $has_rep ? '🖼️ Gambar & Hasil' : '🖼️ Gambar' ?>
                                         </button>
-                                    <?php else: ?>
+                                    <?php elseif (!$is_still_nw): ?>
                                         <button type="button" class="btn btn-outline btn-sm"
                                                 disabled style="opacity:0.55; cursor:not-allowed;"
                                                 title="Menunggu gambar/URL dari PACS">
@@ -1283,6 +1343,12 @@ if ($res_mod = @mysqli_query($koneksi, "SELECT DISTINCT UPPER(TRIM(modality)) AS
 
         <!-- TAB 2: MONITORING ORDER_TABLE -->
         <?php else: ?>
+            <?php if ($total_orphan_ot > 0): ?>
+                <div class="alert-orphan">
+                    ⚠️ <strong>Terdeteksi <?= (int)$total_orphan_ot ?> baris Orphan / Bentrok Accession di <code>order_table</code></strong> pada rentang tanggal ini (permintaan sudah dihapus/batal di SIMRS Khanza atau nomor order terpakai ulang oleh pasien lain).
+                    Order yang masih berstatus <strong>NW</strong> akan dibersihkan/diperbarui otomatis saat Auto-Sync berjalan; sedangkan order yang sudah ditarik PACS (status bukan <code>NW</code>) sengaja <strong>tidak diubah otomatis</strong> demi mencegah data pasien tertukar — pastikan radiografer memproses order pasien yang benar.
+                </div>
+            <?php endif; ?>
             <div class="table-wrap">
                 <table>
                     <thead>
@@ -1303,7 +1369,12 @@ if ($res_mod = @mysqli_query($koneksi, "SELECT DISTINCT UPPER(TRIM(modality)) AS
                         <tr><td colspan="9" class="no-data">Belum ada data pada `order_table` untuk rentang tanggal ini.</td></tr>
                     <?php else: ?>
                         <?php foreach ($order_table_rows as $ot): ?>
-                        <tr>
+                        <?php
+                            $is_orphan_row = (empty($ot['exists_in_permintaan']) && empty($ot['has_periksa_simrs']));
+                            $collision_nr  = trim((string)($ot['collision_other_nr'] ?? ''));
+                            $is_flagged    = ($is_orphan_row || $collision_nr !== '');
+                        ?>
+                        <tr class="<?= $is_flagged ? 'row-orphan' : '' ?>">
                             <td><strong>#<?= (int)$ot['id'] ?></strong></td>
                             <td>
                                 <?php
@@ -1313,6 +1384,16 @@ if ($res_mod = @mysqli_query($koneksi, "SELECT DISTINCT UPPER(TRIM(modality)) AS
                                 <span class="badge <?= $otBadge ?>">
                                     <?= htmlspecialchars($ot['status'] ?: '-') ?>
                                 </span>
+                                <?php if ($is_orphan_row): ?>
+                                    <div style="margin-top:4px;">
+                                        <span class="badge badge-orphan" title="Permintaan (no_rawat + tindakan) ini sudah tidak ada / dibatalkan di SIMRS Khanza">⚠️ Orphan (Dihapus di SIMRS)</span>
+                                    </div>
+                                <?php endif; ?>
+                                <?php if ($collision_nr !== ''): ?>
+                                    <div style="margin-top:4px;">
+                                        <span class="badge badge-orphan" title="Accession Number ini dipakai ulang oleh permintaan aktif milik <?= htmlspecialchars($collision_nr) ?>">⚠️ Bentrok Acc: <?= htmlspecialchars($collision_nr) ?></span>
+                                    </div>
+                                <?php endif; ?>
                                 <?php if ($otSt === 'FN' && trim((string)($ot['report'] ?? '')) !== ''): ?>
                                     <div style="margin-top:4px;">
                                         <?php if (!empty($ot['has_hasil_simrs'])): ?>
@@ -1565,16 +1646,17 @@ function previewOrder(btn) {
         });
 }
 
-function kirimSatu(btn) {
+function kirimSatu(btn, isUpdateNw = false) {
     const tr = btn.closest('tr');
     const noorder = tr.dataset.noorder;
     const kd = tr.dataset.kd;
     const modSel = tr.querySelector('[data-row-mod]');
     const modality = modSel ? modSel.value : '';
     const rad = getSelectedRadiologist();
+    const defaultLabel = isUpdateNw ? '🔄 Update NW' : '🚀 Kirim';
 
     btn.disabled = true;
-    btn.textContent = '⏳ Mengirim...';
+    btn.textContent = isUpdateNw ? '⏳ Memperbarui...' : '⏳ Mengirim...';
 
     const body = new URLSearchParams({
         ajax: 'kirim_satu',
@@ -1588,18 +1670,24 @@ function kirimSatu(btn) {
         .then(r => r.json())
         .then(res => {
             if (res.ok) {
-                showToast(`✅ Berhasil dikirim ke order_table (ID #${res.id}, Acc: ${res.accessionnumber})`);
+                if (res.action === 'updated' || res.action === 'updated_reassigned') {
+                    showToast(`✅ ${res.msg || 'Order NW berhasil diperbarui'} (ID #${res.id}, Acc: ${res.accessionnumber})`);
+                } else if (res.action === 'inserted_fallback_acc') {
+                    showToast(`✅ Terkirim dengan Accession unik baru (ID #${res.id}, Acc: ${res.accessionnumber}) karena Acc lama sudah ditarik PACS.`);
+                } else {
+                    showToast(`✅ Berhasil dikirim ke order_table (ID #${res.id}, Acc: ${res.accessionnumber})`);
+                }
                 setTimeout(() => location.reload(), 900);
             } else {
                 showToast('⚠️ ' + (res.msg || 'Gagal mengirim'), true);
                 btn.disabled = false;
-                btn.textContent = '🚀 Kirim';
+                btn.textContent = defaultLabel;
             }
         })
         .catch(() => {
             showToast('❌ Terjadi kesalahan koneksi.', true);
             btn.disabled = false;
-            btn.textContent = '🚀 Kirim';
+            btn.textContent = defaultLabel;
         });
 }
 
@@ -1635,7 +1723,8 @@ function kirimTerpilih() {
         .then(r => r.json())
         .then(res => {
             if (res.ok) {
-                showToast(`✅ Selesai! Berhasil: ${res.berhasil}, Duplikat dilewati: ${res.duplikat}, Gagal: ${res.gagal}`, res.gagal > 0);
+                const updPart = (res.diperbarui || 0) > 0 ? `, Update NW: ${res.diperbarui}` : '';
+                showToast(`✅ Selesai! Terkirim: ${res.berhasil}${updPart}, Dilewati: ${res.duplikat}, Gagal: ${res.gagal}`, res.gagal > 0);
                 setTimeout(() => location.reload(), 1200);
             } else {
                 showToast('❌ ' + (res.msg || 'Gagal mengirim batch'), true);
@@ -1724,7 +1813,9 @@ function runAutoSyncNow() {
             if (res.ok) {
                 const o = res.order || {};
                 const rp = res.report || {};
-                const msg = `✅ Sync selesai! Order terkirim: ${o.sent || 0} | Hasil FN masuk: ${rp.inserted || 0}, update: ${rp.updated || 0}`
+                const extraOrder = ((o.updated || 0) > 0 ? `, update NW: ${o.updated}` : '')
+                    + ((o.cleaned_nw || 0) > 0 ? `, hapus NW orphan: ${o.cleaned_nw}` : '');
+                const msg = `✅ Sync selesai! Order terkirim: ${o.sent || 0}${extraOrder} | Hasil FN masuk: ${rp.inserted || 0}, update: ${rp.updated || 0}`
                     + ((rp.waiting_periksa || 0) > 0 ? ` (tunggu periksa: ${rp.waiting_periksa})` : '');
                 showToast(msg, (res.failed || 0) > 0);
                 setTimeout(() => location.reload(), 1200);

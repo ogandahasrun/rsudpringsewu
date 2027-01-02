@@ -105,7 +105,7 @@ do {
     } else {
         $res = [
             'ok' => true, 'start_date' => '-', 'end_date' => '-', 'trigger_mode' => $cfg['trigger_mode'],
-            'checked' => 0, 'sent' => 0, 'duplicate' => 0, 'failed' => 0,
+            'checked' => 0, 'sent' => 0, 'updated' => 0, 'cleaned_nw' => 0, 'duplicate' => 0, 'failed' => 0,
         ];
     }
 
@@ -130,6 +130,8 @@ do {
         'trigger_mode'        => $cfg['trigger_mode'],
         'last_checked'        => $res['checked'],
         'last_sent'           => $res['sent'],
+        'last_updated'        => $res['updated'] ?? 0,
+        'last_cleaned_nw'     => $res['cleaned_nw'] ?? 0,
         'last_failed'         => $res['failed'],
         'last_report_checked' => $rep['checked'],
         'last_report_saved'   => $repSaved,
@@ -140,11 +142,13 @@ do {
 
     if (!$modeDaemon) {
         $tag = $dryRun ? '[DRY-RUN] ' : '';
-        $orderSum = "ORDER[range={$res['start_date']}..{$res['end_date']} mode={$res['trigger_mode']} checked={$res['checked']} sent={$res['sent']} dup={$res['duplicate']} failed={$res['failed']}]";
+        $updCnt = (int)($res['updated'] ?? 0);
+        $clnCnt = (int)($res['cleaned_nw'] ?? 0);
+        $orderSum = "ORDER[range={$res['start_date']}..{$res['end_date']} mode={$res['trigger_mode']} checked={$res['checked']} sent={$res['sent']} upd={$updCnt} clean_nw={$clnCnt} dup={$res['duplicate']} failed={$res['failed']}]";
         $repSum   = "REPORT[status={$rep['status_filter']} since={$rep['start_date']} checked={$rep['checked']} ins={$rep['inserted']} upd={$rep['updated']} same={$rep['unchanged']} wait_periksa={$rep['waiting_periksa']} skip_manual={$rep['skipped_manual']} failed={$rep['failed']}]";
         $summary  = "{$tag}{$orderSum} | {$repSum}";
         fwrite(STDOUT, '[' . date('Y-m-d H:i:s') . "] {$summary}\n");
-        if ($res['sent'] > 0 || $res['failed'] > 0 || $repSaved > 0 || $rep['failed'] > 0) {
+        if ($res['sent'] > 0 || $updCnt > 0 || $clnCnt > 0 || $res['failed'] > 0 || $repSaved > 0 || $rep['failed'] > 0) {
             pacsLog("ONCE {$summary}");
         }
         break;

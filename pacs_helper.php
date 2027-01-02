@@ -239,6 +239,224 @@ function buildAccessionNumber($noorder, $kd_jenis_prw) {
     return $clean_order . trim((string)$kd_jenis_prw);
 }
 
+/**
+ * Menghasilkan Accession Number alternatif yang unik di order_table dan tetap <= 16 karakter
+ * (batas standar DICOM VR SH) apabila accession standar sudah dipakai pasien lain yang
+ * order-nya terlanjur ditarik oleh PACS (status <> 'NW').
+ */
+function buildUniqueFallbackAccession($koneksi, $baseAcc) {
+    $base = preg_replace('/\s+/', '', trim((string)$baseAcc));
+    if ($base === '') {
+        $base = date('ymdHis');
+    }
+
+    $suffixes = [];
+    for ($i = 2; $i <= 9; $i++) {
+        $suffixes[] = 'R' . $i;
+    }
+    foreach (range('A', 'Z') as $ch) {
+        for ($i = 1; $i <= 9; $i++) {
+            $suffixes[] = $ch . $i;
+        }
+    }
+
+    $chk = mysqli_prepare($koneksi, "SELECT 1 FROM order_table WHERE accessionnumber = ? LIMIT 1");
+    foreach ($suffixes as $suf) {
+        $sufLen = strlen($suf);
+        if (strlen($base) + $sufLen <= 16) {
+            $cand = $base . $suf;
+        } elseif (strpos($base, '20') === 0 && (strlen($base) - 2 + $sufLen) <= 16) {
+            // Contoh: 2027010100524088 (16) -> 27010100524088R2 (16)
+            $cand = substr($base, 2) . $suf;
+        } else {
+            $cand = substr($base, 0, max(1, 16 - $sufLen)) . $suf;
+        }
+
+        if (!$chk) {
+            return $cand;
+        }
+        mysqli_stmt_bind_param($chk, 's', $cand);
+        mysqli_stmt_execute($chk);
+        $res = mysqli_stmt_get_result($chk);
+        $exists = ($res && mysqli_fetch_row($res));
+        if (!$exists) {
+            mysqli_stmt_close($chk);
+            return $cand;
+        }
+    }
+    if ($chk) {
+        mysqli_stmt_close($chk);
+    }
+
+    return substr($base, 0, 12) . strtoupper(substr(md5(uniqid((string)mt_rand(), true)), 0, 4));
+}
+
+/**
+ * Cek apakah pasangan (no_rawat, procedure) masih aktif di permintaan_radiologi atau periksa_radiologi.
+ */
+function pacsOrderStillActiveInSimrs($koneksi, $noRawat, $kdJenisPrw) {
+    $sql = "SELECT 1
+            FROM permintaan_radiologi pr
+            INNER JOIN permintaan_pemeriksaan_radiologi ppr ON pr.noorder = ppr.noorder
+            INNER JOIN reg_periksa rp ON pr.no_rawat = rp.no_rawat
+            WHERE pr.no_rawat = ?
+              AND ppr.kd_jenis_prw = ?
+              AND rp.stts <> 'Batal'
+            LIMIT 1";
+    $stmt = mysqli_prepare($koneksi, $sql);
+    if ($stmt) {
+        mysqli_stmt_bind_param($stmt, 'ss', $noRawat, $kdJenisPrw);
+        mysqli_stmt_execute($stmt);
+        $res = mysqli_stmt_get_result($stmt);
+        $found = ($res && mysqli_fetch_row($res));
+        mysqli_stmt_close($stmt);
+        if ($found) {
+            return true;
+        }
+    }
+
+    $stmt2 = mysqli_prepare($koneksi, "SELECT 1 FROM periksa_radiologi WHERE no_rawat = ? AND kd_jenis_prw = ? LIMIT 1");
+    if ($stmt2) {
+        mysqli_stmt_bind_param($stmt2, 'ss', $noRawat, $kdJenisPrw);
+        mysqli_stmt_execute($stmt2);
+        $res2 = mysqli_stmt_get_result($stmt2);
+        $found2 = ($res2 && mysqli_fetch_row($res2));
+        mysqli_stmt_close($stmt2);
+        if ($found2) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+/**
+ * Bandingkan field milik SIMRS antara baris order_table yang sudah ada (status NW) dengan payload baru.
+ */
+function pacsPayloadDiffersFromOrderRow(array $existing, array $payload) {
+    $fields = [
+        'no_rawat',
+        'pid',
+        'name',
+        'accessionnumber',
+        'namealias',
+        'birthdate',
+        'sex',
+        'patientclass',
+        'attendingdoctorid',
+        'attendingdoctorname',
+        'referringdoctorid',
+        'referringdoctorname',
+        'ambulatorystatus',
+        'vipindicator',
+        'admitdate',
+        'effectivedate',
+        'relevantclinicalinfo',
+        'procedure',
+        'procedurename',
+        'procedureenglishname',
+        'modality',
+        'enteringoganization',
+        'specifiedradiologistid',
+        'specifiedradiologistname',
+        'phonenumber',
+    ];
+
+    foreach ($fields as $f) {
+        $oldVal = trim((string)($existing[$f] ?? ''));
+        $newVal = trim((string)($payload[$f] ?? ''));
+        if ($oldVal !== $newVal) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * Update baris order_table secara atomik HANYA jika status masih 'NW' (belum ditarik PACS).
+ * Mengembalikan jumlah baris terpengaruh (1 jika berhasil, 0 jika status sudah berubah/ditarik PACS).
+ */
+function pacsAtomicUpdateNwOrder($koneksi, $orderId, array $payload) {
+    $sql = "UPDATE order_table SET
+                no_rawat = ?,
+                pid = ?,
+                name = ?,
+                accessionnumber = ?,
+                namealias = ?,
+                birthdate = ?,
+                sex = ?,
+                patientclass = ?,
+                attendingdoctorid = ?,
+                attendingdoctorname = ?,
+                referringdoctorid = ?,
+                referringdoctorname = ?,
+                ambulatorystatus = ?,
+                vipindicator = ?,
+                admitdate = ?,
+                effectivedate = ?,
+                relevantclinicalinfo = ?,
+                `procedure` = ?,
+                procedurename = ?,
+                procedureenglishname = ?,
+                modality = ?,
+                enteringoganization = ?,
+                specifiedradiologistid = ?,
+                specifiedradiologistname = ?,
+                phonenumber = ?
+            WHERE id = ?
+              AND UPPER(TRIM(COALESCE(status, ''))) = 'NW'
+            LIMIT 1";
+
+    $stmt = mysqli_prepare($koneksi, $sql);
+    if (!$stmt) {
+        return ['ok' => false, 'affected' => 0, 'msg' => 'Gagal prepare update order NW: ' . mysqli_error($koneksi)];
+    }
+
+    $idInt = (int)$orderId;
+    $types = str_repeat('s', 25) . 'i';
+    mysqli_stmt_bind_param(
+        $stmt,
+        $types,
+        $payload['no_rawat'],
+        $payload['pid'],
+        $payload['name'],
+        $payload['accessionnumber'],
+        $payload['namealias'],
+        $payload['birthdate'],
+        $payload['sex'],
+        $payload['patientclass'],
+        $payload['attendingdoctorid'],
+        $payload['attendingdoctorname'],
+        $payload['referringdoctorid'],
+        $payload['referringdoctorname'],
+        $payload['ambulatorystatus'],
+        $payload['vipindicator'],
+        $payload['admitdate'],
+        $payload['effectivedate'],
+        $payload['relevantclinicalinfo'],
+        $payload['procedure'],
+        $payload['procedurename'],
+        $payload['procedureenglishname'],
+        $payload['modality'],
+        $payload['enteringoganization'],
+        $payload['specifiedradiologistid'],
+        $payload['specifiedradiologistname'],
+        $payload['phonenumber'],
+        $idInt
+    );
+
+    if (!mysqli_stmt_execute($stmt)) {
+        $err = mysqli_stmt_error($stmt);
+        mysqli_stmt_close($stmt);
+        return ['ok' => false, 'affected' => 0, 'msg' => 'Gagal update order NW: ' . $err];
+    }
+
+    $affected = mysqli_stmt_affected_rows($stmt);
+    mysqli_stmt_close($stmt);
+
+    return ['ok' => true, 'affected' => $affected];
+}
+
 function getDefaultRadiologist($koneksi) {
     $res = mysqli_query($koneksi, "SELECT s.kd_dokterrad AS kd_dokter, d.nm_dokter FROM set_pjlab s LEFT JOIN dokter d ON s.kd_dokterrad = d.kd_dokter LIMIT 1");
     if ($res && $row = mysqli_fetch_assoc($res)) {
@@ -445,20 +663,134 @@ function buildOrderPayload($koneksi, $noorder, $kd_jenis_prw, $attending_id = ''
 }
 
 function insertOrderToPacs($koneksi, $payload) {
-    // Cek duplikat berdasarkan (no_rawat + procedure) atau accessionnumber
-    $chk = mysqli_prepare($koneksi, "SELECT id, accessionnumber, status FROM order_table WHERE (no_rawat = ? AND `procedure` = ?) OR accessionnumber = ? LIMIT 1");
-    if (!$chk) {
-        return ['ok' => false, 'msg' => 'Gagal prepare cek duplikat: ' . mysqli_error($koneksi)];
-    }
-    mysqli_stmt_bind_param($chk, 'sss', $payload['no_rawat'], $payload['procedure'], $payload['accessionnumber']);
-    mysqli_stmt_execute($chk);
-    $res_chk = mysqli_stmt_get_result($chk);
-    if ($res_chk && $dup = mysqli_fetch_assoc($res_chk)) {
-        mysqli_stmt_close($chk);
-        return ['ok' => false, 'duplicate' => true, 'msg' => "Sudah pernah dikirim (ID #{$dup['id']}, Accession: {$dup['accessionnumber']}, Status: {$dup['status']})."];
-    }
-    mysqli_stmt_close($chk);
+    // =========================================================================
+    // LOGIKA 4 KONDISI ANTI-BENTROK & ANTI-CORRUPT BERBASIS STATUS PACS ('NW')
+    //   1. Belum ada di order_table                         -> INSERT (status = 'NW')
+    //   2. Sudah ada & status = 'NW' + data berubah         -> UPDATE atomik WHERE status = 'NW'
+    //   3. Sudah ada & status <> 'NW' + no_rawat SAMA       -> JANGAN SENTUH (sudah ditarik PACS)
+    //   4. Sudah ada & status <> 'NW' + no_rawat BEDA (reuse noorder)
+    //      -> JANGAN ubah baris lama; INSERT baris baru dengan Accession Number unik (<= 16 char)
+    // =========================================================================
 
+    // Cek Kondisi A: apakah pasangan (no_rawat, procedure) sudah ada di order_table?
+    $chkSame = mysqli_prepare($koneksi, "SELECT * FROM order_table WHERE no_rawat = ? AND `procedure` = ? ORDER BY id DESC LIMIT 1");
+    if (!$chkSame) {
+        return ['ok' => false, 'msg' => 'Gagal prepare cek order eksisting: ' . mysqli_error($koneksi)];
+    }
+    mysqli_stmt_bind_param($chkSame, 'ss', $payload['no_rawat'], $payload['procedure']);
+    mysqli_stmt_execute($chkSame);
+    $resSame = mysqli_stmt_get_result($chkSame);
+    $sameRow = $resSame ? mysqli_fetch_assoc($resSame) : null;
+    mysqli_stmt_close($chkSame);
+
+    if ($sameRow) {
+        $curStatus = strtoupper(trim((string)($sameRow['status'] ?? '')));
+        if ($curStatus !== 'NW') {
+            // Kondisi 3: sudah ditarik / diproses PACS -> JANGAN diubah
+            return [
+                'ok'              => false,
+                'duplicate'       => true,
+                'locked_by_pacs'  => true,
+                'id'              => (int)$sameRow['id'],
+                'status'          => $sameRow['status'],
+                'accessionnumber' => $sameRow['accessionnumber'],
+                'msg'             => "Sudah ditarik/diproses PACS (ID #{$sameRow['id']}, Accession: {$sameRow['accessionnumber']}, Status: {$sameRow['status']}), data tidak diubah."
+            ];
+        }
+
+        // Kondisi 2: status masih NW -> pastikan accession tidak menabrak baris lain (id berbeda)
+        $targetAcc = $payload['accessionnumber'];
+        if ($targetAcc !== (string)$sameRow['accessionnumber']) {
+            $chkAccOther = mysqli_prepare($koneksi, "SELECT id FROM order_table WHERE accessionnumber = ? AND id <> ? LIMIT 1");
+            if ($chkAccOther) {
+                $sameId = (int)$sameRow['id'];
+                mysqli_stmt_bind_param($chkAccOther, 'si', $targetAcc, $sameId);
+                mysqli_stmt_execute($chkAccOther);
+                $rAO = mysqli_stmt_get_result($chkAccOther);
+                if ($rAO && mysqli_fetch_row($rAO)) {
+                    // Accession baru bentrok dengan baris lain; pertahankan accession lama milik baris NW ini
+                    $payload['accessionnumber'] = (string)$sameRow['accessionnumber'];
+                }
+                mysqli_stmt_close($chkAccOther);
+            }
+        }
+
+        if (!pacsPayloadDiffersFromOrderRow($sameRow, $payload)) {
+            return [
+                'ok'              => false,
+                'duplicate'       => true,
+                'unchanged'       => true,
+                'id'              => (int)$sameRow['id'],
+                'accessionnumber' => $sameRow['accessionnumber'],
+                'msg'             => "Sudah pernah dikirim (ID #{$sameRow['id']}, Accession: {$sameRow['accessionnumber']}, Status: NW) dan data masih sama."
+            ];
+        }
+
+        $upd = pacsAtomicUpdateNwOrder($koneksi, (int)$sameRow['id'], $payload);
+        if (!$upd['ok']) {
+            return ['ok' => false, 'msg' => $upd['msg']];
+        }
+        if ($upd['affected'] > 0) {
+            return [
+                'ok'              => true,
+                'action'          => 'updated',
+                'id'              => (int)$sameRow['id'],
+                'accessionnumber' => $payload['accessionnumber'],
+                'msg'             => "Order status NW (ID #{$sameRow['id']}) berhasil diperbarui sesuai data terbaru SIMRS."
+            ];
+        }
+
+        // Affected = 0 padahal field berbeda -> berarti PACS baru saja menarik order tepat saat update berjalan
+        return [
+            'ok'              => false,
+            'duplicate'       => true,
+            'locked_by_pacs'  => true,
+            'id'              => (int)$sameRow['id'],
+            'accessionnumber' => $sameRow['accessionnumber'],
+            'msg'             => "Order ID #{$sameRow['id']} baru saja ditarik PACS (status berubah dari NW), update dibatalkan otomatis."
+        ];
+    }
+
+    // Cek Kondisi B: pasangan (no_rawat, procedure) belum ada, cek apakah accessionnumber dipakai baris lain!
+    $usedFallbackAcc = false;
+    $chkAcc = mysqli_prepare($koneksi, "SELECT * FROM order_table WHERE accessionnumber = ? ORDER BY id DESC LIMIT 1");
+    if (!$chkAcc) {
+        return ['ok' => false, 'msg' => 'Gagal prepare cek accessionnumber: ' . mysqli_error($koneksi)];
+    }
+    mysqli_stmt_bind_param($chkAcc, 's', $payload['accessionnumber']);
+    mysqli_stmt_execute($chkAcc);
+    $resAcc = mysqli_stmt_get_result($chkAcc);
+    $accRow = $resAcc ? mysqli_fetch_assoc($resAcc) : null;
+    mysqli_stmt_close($chkAcc);
+
+    if ($accRow) {
+        $accStatus = strtoupper(trim((string)($accRow['status'] ?? '')));
+        $oldStillActive = pacsOrderStillActiveInSimrs($koneksi, (string)$accRow['no_rawat'], (string)$accRow['procedure']);
+
+        if ($accStatus === 'NW' && !$oldStillActive) {
+            // Kondisi 2 (Reassign): baris lama masih NW dan permintaan lamanya sudah dihapus di SIMRS (noorder reuse).
+            // Update atomik WHERE status = 'NW' agar langsung menjadi data pasien baru dengan accession standar!
+            $updReassign = pacsAtomicUpdateNwOrder($koneksi, (int)$accRow['id'], $payload);
+            if ($updReassign['ok'] && $updReassign['affected'] > 0) {
+                return [
+                    'ok'              => true,
+                    'action'          => 'updated_reassigned',
+                    'id'              => (int)$accRow['id'],
+                    'old_no_rawat'    => $accRow['no_rawat'],
+                    'accessionnumber' => $payload['accessionnumber'],
+                    'msg'             => "Order NW orphan (ID #{$accRow['id']}, eks {$accRow['no_rawat']}) diperbarui untuk {$payload['no_rawat']}."
+                ];
+            }
+            // Jika affected == 0 (PACS baru saja menarik order lama tsb), jatuh ke Kondisi 4 di bawah!
+        }
+
+        // Kondisi 4: baris lama sudah ditarik PACS (status <> 'NW') ATAU masih aktif untuk pasien lain.
+        // JANGAN ubah baris lama! Buat Accession Number baru yang unik (<= 16 karakter) lalu INSERT baris baru.
+        $payload['accessionnumber'] = buildUniqueFallbackAccession($koneksi, $payload['accessionnumber']);
+        $usedFallbackAcc = true;
+    }
+
+    // Kondisi 1 (atau Kondisi 4 setelah fallback accession): INSERT baris baru dengan status = 'NW'
     mysqli_begin_transaction($koneksi);
     try {
         // Generate ID urut berikutnya secara aman
@@ -547,11 +879,122 @@ function insertOrderToPacs($koneksi, $payload) {
         mysqli_stmt_close($stmt);
         mysqli_commit($koneksi);
 
-        return ['ok' => true, 'id' => $next_id, 'accessionnumber' => $payload['accessionnumber']];
+        return [
+            'ok'              => true,
+            'action'          => $usedFallbackAcc ? 'inserted_fallback_acc' : 'inserted',
+            'id'              => $next_id,
+            'accessionnumber' => $payload['accessionnumber'],
+            'fallback_acc'    => $usedFallbackAcc
+        ];
     } catch (Exception $e) {
         mysqli_rollback($koneksi);
         return ['ok' => false, 'msg' => $e->getMessage()];
     }
+}
+
+/**
+ * Bersihkan baris order_table yang statusnya MASIH 'NW' (belum ditarik PACS, belum ada URL/report)
+ * tetapi permintaannya sudah dihapus / dibatalkan di SIMRS Khanza.
+ * Hapus dijalankan secara atomik dengan syarat `AND UPPER(TRIM(status)) = 'NW'`.
+ */
+function pacsCleanupOrphanNwOrders($koneksi, $startDate, $dryRun = false) {
+    $startEff = formatYmd($startDate) . '000000';
+    $out = [
+        'checked' => 0,
+        'deleted' => 0,
+        'items'   => [],
+        'errors'  => [],
+    ];
+
+    $sql = "SELECT ot.id, ot.no_rawat, ot.name, ot.`procedure`, ot.accessionnumber, ot.effectivedate
+            FROM order_table ot
+            WHERE UPPER(TRIM(COALESCE(ot.status, ''))) = 'NW'
+              AND (ot.url IS NULL OR TRIM(ot.url) = '')
+              AND (ot.publicurl IS NULL OR TRIM(ot.publicurl) = '')
+              AND (ot.report IS NULL OR TRIM(ot.report) = '')
+              AND ot.effectivedate >= ?
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM permintaan_radiologi pr
+                  INNER JOIN permintaan_pemeriksaan_radiologi ppr ON pr.noorder = ppr.noorder
+                  INNER JOIN reg_periksa rp ON pr.no_rawat = rp.no_rawat
+                  WHERE pr.no_rawat = ot.no_rawat
+                    AND ppr.kd_jenis_prw = ot.`procedure`
+                    AND rp.stts <> 'Batal'
+              )
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM periksa_radiologi per
+                  WHERE per.no_rawat = ot.no_rawat
+                    AND per.kd_jenis_prw = ot.`procedure`
+              )
+            ORDER BY ot.id ASC
+            LIMIT 100";
+
+    $stmt = mysqli_prepare($koneksi, $sql);
+    if (!$stmt) {
+        $out['errors'][] = 'Prepare cleanup orphan NW gagal: ' . mysqli_error($koneksi);
+        return $out;
+    }
+    mysqli_stmt_bind_param($stmt, 's', $startEff);
+    if (!mysqli_stmt_execute($stmt)) {
+        $out['errors'][] = 'Execute cleanup orphan NW gagal: ' . mysqli_stmt_error($stmt);
+        mysqli_stmt_close($stmt);
+        return $out;
+    }
+    $res = mysqli_stmt_get_result($stmt);
+    $orphans = [];
+    if ($res) {
+        while ($row = mysqli_fetch_assoc($res)) {
+            $orphans[] = $row;
+        }
+    }
+    mysqli_stmt_close($stmt);
+
+    $out['checked'] = count($orphans);
+    if ($out['checked'] === 0) {
+        return $out;
+    }
+
+    $delStmt = $dryRun ? null : mysqli_prepare(
+        $koneksi,
+        "DELETE FROM order_table WHERE id = ? AND UPPER(TRIM(COALESCE(status, ''))) = 'NW' LIMIT 1"
+    );
+
+    foreach ($orphans as $o) {
+        $oid = (int)$o['id'];
+        if ($dryRun) {
+            $out['deleted']++;
+            $out['items'][] = [
+                'id'        => $oid,
+                'no_rawat'  => $o['no_rawat'],
+                'procedure' => $o['procedure'],
+                'accession' => $o['accessionnumber'],
+                'dry_run'   => true,
+            ];
+            continue;
+        }
+        if (!$delStmt) {
+            $out['errors'][] = 'Prepare delete orphan NW gagal: ' . mysqli_error($koneksi);
+            break;
+        }
+        mysqli_stmt_bind_param($delStmt, 'i', $oid);
+        if (mysqli_stmt_execute($delStmt) && mysqli_stmt_affected_rows($delStmt) > 0) {
+            $out['deleted']++;
+            $out['items'][] = [
+                'id'        => $oid,
+                'no_rawat'  => $o['no_rawat'],
+                'procedure' => $o['procedure'],
+                'accession' => $o['accessionnumber'],
+            ];
+            pacsLog("CLEAN_NW ID=#{$oid} | {$o['no_rawat']} | {$o['procedure']} | Acc={$o['accessionnumber']} (permintaan dihapus/batal di SIMRS)");
+        }
+    }
+    if ($delStmt) {
+        mysqli_stmt_close($delStmt);
+    }
+
+    return $out;
 }
 
 // =========================================================================
@@ -576,25 +1019,6 @@ function pacsRunAutoSyncCycle($koneksi, array $cfg = null, $dryRun = false) {
         $extraWhere = " AND pr.tgl_sampel IS NOT NULL AND pr.tgl_sampel <> '0000-00-00' ";
     }
 
-    // Cari item permintaan radiologi yang belum ada di order_table (anti-duplikat)
-    $sql = "SELECT pr.noorder, pr.no_rawat, pr.tgl_permintaan, pr.jam_permintaan,
-                   ppr.kd_jenis_prw, jpr.nm_perawatan, p.nm_pasien
-            FROM permintaan_radiologi pr
-            INNER JOIN permintaan_pemeriksaan_radiologi ppr ON pr.noorder = ppr.noorder
-            INNER JOIN jns_perawatan_radiologi jpr ON ppr.kd_jenis_prw = jpr.kd_jenis_prw
-            INNER JOIN reg_periksa rp ON pr.no_rawat = rp.no_rawat
-            INNER JOIN pasien p ON rp.no_rkm_medis = p.no_rkm_medis
-            LEFT JOIN order_table ot
-                ON (ot.no_rawat = pr.no_rawat AND ot.`procedure` = ppr.kd_jenis_prw)
-                OR ot.accessionnumber = CONCAT(REPLACE(pr.noorder, 'PR', ''), ppr.kd_jenis_prw)
-            WHERE pr.tgl_permintaan >= ?
-              AND pr.tgl_permintaan <= ?
-              AND rp.stts <> 'Batal'
-              AND ot.id IS NULL
-              {$extraWhere}
-            ORDER BY pr.tgl_permintaan ASC, pr.jam_permintaan ASC, pr.noorder ASC, ppr.kd_jenis_prw ASC
-            LIMIT {$limit}";
-
     $result = [
         'ok'           => true,
         'dry_run'      => (bool)$dryRun,
@@ -603,11 +1027,41 @@ function pacsRunAutoSyncCycle($koneksi, array $cfg = null, $dryRun = false) {
         'trigger_mode' => $triggerMode,
         'checked'      => 0,
         'sent'         => 0,
+        'updated'      => 0,
+        'cleaned_nw'   => 0,
         'duplicate'    => 0,
         'failed'       => 0,
         'items'        => [],
         'errors'       => [],
     ];
+
+    // Langkah 1: Bersihkan order status 'NW' yang permintaannya sudah dihapus/batal di SIMRS
+    $cleanRes = pacsCleanupOrphanNwOrders($koneksi, $startDate, $dryRun);
+    $result['cleaned_nw'] = (int)$cleanRes['deleted'];
+    if (!empty($cleanRes['errors'])) {
+        $result['errors'] = array_merge($result['errors'], $cleanRes['errors']);
+    }
+
+    // Langkah 2: Cari permintaan radiologi yang belum masuk order_table ATAU masih berstatus 'NW'.
+    // Cocokkan hanya pada (no_rawat, procedure) — JANGAN OR accessionnumber agar pasien berbeda yang
+    // mendapat reuse noorder tidak pernah tersembunyi/terblokir.
+    $sql = "SELECT pr.noorder, pr.no_rawat, pr.tgl_permintaan, pr.jam_permintaan,
+                   ppr.kd_jenis_prw, jpr.nm_perawatan, p.nm_pasien,
+                   ot.id AS existing_ot_id, ot.status AS existing_ot_status
+            FROM permintaan_radiologi pr
+            INNER JOIN permintaan_pemeriksaan_radiologi ppr ON pr.noorder = ppr.noorder
+            INNER JOIN jns_perawatan_radiologi jpr ON ppr.kd_jenis_prw = jpr.kd_jenis_prw
+            INNER JOIN reg_periksa rp ON pr.no_rawat = rp.no_rawat
+            INNER JOIN pasien p ON rp.no_rkm_medis = p.no_rkm_medis
+            LEFT JOIN order_table ot
+                ON ot.no_rawat = pr.no_rawat AND ot.`procedure` = ppr.kd_jenis_prw
+            WHERE pr.tgl_permintaan >= ?
+              AND pr.tgl_permintaan <= ?
+              AND rp.stts <> 'Batal'
+              AND (ot.id IS NULL OR UPPER(TRIM(COALESCE(ot.status, ''))) = 'NW')
+              {$extraWhere}
+            ORDER BY pr.tgl_permintaan ASC, pr.jam_permintaan ASC, pr.noorder ASC, ppr.kd_jenis_prw ASC
+            LIMIT {$limit}";
 
     $stmt = mysqli_prepare($koneksi, $sql);
     if (!$stmt) {
@@ -644,30 +1098,77 @@ function pacsRunAutoSyncCycle($koneksi, array $cfg = null, $dryRun = false) {
         }
 
         if ($dryRun) {
-            $result['sent']++;
-            $result['items'][] = [
-                'noorder'    => $row['noorder'],
-                'no_rawat'   => $payload['no_rawat'],
-                'procedure'  => $payload['procedure'],
-                'modality'   => $payload['modality'],
-                'accession'  => $payload['accessionnumber'],
-                'dry_run'    => true,
-            ];
+            if (!empty($row['existing_ot_id'])) {
+                $qEx = mysqli_prepare($koneksi, "SELECT * FROM order_table WHERE id = ? LIMIT 1");
+                $exRow = null;
+                if ($qEx) {
+                    $exId = (int)$row['existing_ot_id'];
+                    mysqli_stmt_bind_param($qEx, 'i', $exId);
+                    mysqli_stmt_execute($qEx);
+                    $rEx = mysqli_stmt_get_result($qEx);
+                    $exRow = $rEx ? mysqli_fetch_assoc($rEx) : null;
+                    mysqli_stmt_close($qEx);
+                }
+                if ($exRow && pacsPayloadDiffersFromOrderRow($exRow, $payload)) {
+                    $result['updated']++;
+                    $result['items'][] = [
+                        'action'     => 'would_update_nw',
+                        'id'         => (int)$row['existing_ot_id'],
+                        'noorder'    => $row['noorder'],
+                        'no_rawat'   => $payload['no_rawat'],
+                        'procedure'  => $payload['procedure'],
+                        'modality'   => $payload['modality'],
+                        'accession'  => $payload['accessionnumber'],
+                        'dry_run'    => true,
+                    ];
+                } else {
+                    $result['duplicate']++;
+                }
+            } else {
+                $result['sent']++;
+                $result['items'][] = [
+                    'action'     => 'would_insert',
+                    'noorder'    => $row['noorder'],
+                    'no_rawat'   => $payload['no_rawat'],
+                    'procedure'  => $payload['procedure'],
+                    'modality'   => $payload['modality'],
+                    'accession'  => $payload['accessionnumber'],
+                    'dry_run'    => true,
+                ];
+            }
             continue;
         }
 
         $ins = insertOrderToPacs($koneksi, $payload);
         if (!empty($ins['ok'])) {
-            $result['sent']++;
-            $result['items'][] = [
-                'id'        => $ins['id'],
-                'noorder'   => $row['noorder'],
-                'no_rawat'  => $payload['no_rawat'],
-                'procedure' => $payload['procedure'],
-                'modality'  => $payload['modality'],
-                'accession' => $ins['accessionnumber'],
-            ];
-            pacsLog("SENT ID=#{$ins['id']} | {$row['noorder']} | {$payload['no_rawat']} | {$payload['procedure']} ({$payload['modality']}) | Acc={$ins['accessionnumber']}");
+            $action = $ins['action'] ?? 'inserted';
+            if ($action === 'updated' || $action === 'updated_reassigned') {
+                $result['updated']++;
+                $result['items'][] = [
+                    'action'    => $action,
+                    'id'        => $ins['id'],
+                    'noorder'   => $row['noorder'],
+                    'no_rawat'  => $payload['no_rawat'],
+                    'procedure' => $payload['procedure'],
+                    'modality'  => $payload['modality'],
+                    'accession' => $ins['accessionnumber'],
+                ];
+                $tagLog = ($action === 'updated_reassigned') ? 'UPD_REASSIGN' : 'UPD_NW';
+                pacsLog("{$tagLog} ID=#{$ins['id']} | {$row['noorder']} | {$payload['no_rawat']} | {$payload['procedure']} ({$payload['modality']}) | Acc={$ins['accessionnumber']}");
+            } else {
+                $result['sent']++;
+                $result['items'][] = [
+                    'action'    => $action,
+                    'id'        => $ins['id'],
+                    'noorder'   => $row['noorder'],
+                    'no_rawat'  => $payload['no_rawat'],
+                    'procedure' => $payload['procedure'],
+                    'modality'  => $payload['modality'],
+                    'accession' => $ins['accessionnumber'],
+                ];
+                $fbNote = !empty($ins['fallback_acc']) ? ' [FALLBACK_ACC]' : '';
+                pacsLog("SENT ID=#{$ins['id']} | {$row['noorder']} | {$payload['no_rawat']} | {$payload['procedure']} ({$payload['modality']}) | Acc={$ins['accessionnumber']}{$fbNote}");
+            }
         } elseif (!empty($ins['duplicate'])) {
             $result['duplicate']++;
         } else {
