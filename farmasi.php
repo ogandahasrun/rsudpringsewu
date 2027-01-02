@@ -835,6 +835,14 @@ if ($row_instansi = mysqli_fetch_assoc($result_instansi)) {
             <span class="menu-title">Form Edukasi Pasien Mandiri</span>
         </a>
 
+        <!-- 45. Laporan Tahunan Stok Medis -->
+        <a href="laporan_tahunan_stok_medis.php" class="menu-item" data-category="stok" data-keywords="laporan tahunan stok medis barang masuk keluar stok akhir bulanan januari desember bangsal depo gudang riwayat barang">
+            <div class="menu-icon-wrapper" style="background: rgba(13, 148, 136, 0.12);">
+                <i class="fas fa-table" style="color: #0d9488;"></i>
+            </div>
+            <span class="menu-title">Laporan Tahunan Stok Medis</span>
+        </a>
+
         <!-- Empty State Container -->
         <div class="empty-state" id="emptyState">
             <i class="fas fa-search"></i>
